@@ -197,6 +197,40 @@ final class FinderTests: XCTestCase {
         XCTAssertEqual(message, "boom p.txt")
     }
 
+    func testLocalDropRefusesToReplaceAcrossItsOwnTree() async throws {
+        try write("inner", to: "src/box/box/keep.txt")
+        try write("outer", to: "src/box/top.txt")
+        let box = directory.appendingPathComponent("src/box")
+        let innerBox = directory.appendingPathComponent("src/box/box")
+
+        // Replacing src/box/box with src/box: the destination is inside the source
+        do {
+            try await LocalDrop.copy([box], into: box) { _ in .replace }
+            XCTFail("replace into its own folder must be refused")
+        } catch let refusal as LocalDrop.Refusal {
+            XCTAssertEqual(refusal.errorDescription, String(localized: "'\("box")' cannot be copied into itself"))
+        }
+        // Replacing src/box with src/box/box: the source is inside the destination
+        do {
+            try await LocalDrop.copy([innerBox], into: directory.appendingPathComponent("src")) { _ in .replace }
+            XCTFail("replacing a folder with its own content must be refused")
+        } catch let refusal as LocalDrop.Refusal {
+            XCTAssertEqual(
+                refusal.errorDescription,
+                String(localized: "'\("box")' cannot be replaced by an item inside it")
+            )
+        }
+        // A new name inside the source's own tree is refused, too
+        do {
+            try await LocalDrop.copy([box], into: innerBox) { _ in .replace }
+            XCTFail("copy into its own subtree must be refused")
+        } catch is LocalDrop.Refusal {}
+
+        XCTAssertEqual(try read("src/box/box/keep.txt"), "inner")
+        XCTAssertEqual(try read("src/box/top.txt"), "outer")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: innerBox.appendingPathComponent("box").path))
+    }
+
     func testLocalDropAsksForExistingNames() async throws {
         try write("new a", to: "src/a.txt")
         try write("new b", to: "src/b.txt")

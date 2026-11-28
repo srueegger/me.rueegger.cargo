@@ -41,6 +41,26 @@
         }
       }
     },
+    "'%@' cannot be copied into itself": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "'%@' kann nicht in sich selbst kopiert werden"
+          }
+        }
+      }
+    },
+    "'%@' cannot be replaced by an item inside it": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "'%@' kann nicht durch ein darin enthaltenes Objekt ersetzt werden"
+          }
+        }
+      }
+    },
     "'%@' successfully downloaded": {
       "localizations": {
         "de": {

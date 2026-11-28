@@ -16,19 +16,36 @@ enum LocalDrop {
         case replace, keepBoth, cancel
     }
 
+    /// A drop that would copy a folder into itself or replace a folder
+    /// with something inside it.
+    struct Refusal: LocalizedError {
+        let errorDescription: String?
+    }
+
     /// Copy `urls` into `dir`, asking `ask` for every name that exists
     /// there; `cancel` stops the drop. A file dropped on its own folder is
-    /// left alone. The copying runs off the main thread.
+    /// left alone; one that would land in its own tree, or replace a folder
+    /// it is inside of, throws `Refusal`. The copying runs off the main
+    /// thread.
     static func copy(_ urls: [URL], into dir: URL, ask: (String) async -> Choice) async throws {
         for source in urls {
             var destination = dir.appendingPathComponent(source.lastPathComponent)
             if destination.standardizedFileURL.path == source.standardizedFileURL.path {
                 continue
             }
+            let name = source.lastPathComponent
+            // Any copy into the source's own tree never ends
+            if isInside(dir, source) {
+                throw Refusal(errorDescription: String(localized: "'\(name)' cannot be copied into itself"))
+            }
             var replace = false
             if FileManager.default.fileExists(atPath: destination.path) {
-                switch await ask(source.lastPathComponent) {
+                switch await ask(name) {
                 case .replace:
+                    // Replacing would delete the source first
+                    if isInside(source, destination) {
+                        throw Refusal(errorDescription: String(localized: "'\(name)' cannot be replaced by an item inside it"))
+                    }
                     replace = true
                 case .keepBoth:
                     destination = uniqueDestination(for: destination)
@@ -38,6 +55,13 @@ enum LocalDrop {
             }
             try await copyItem(source, to: destination, replacing: replace)
         }
+    }
+
+    /// `url` is `folder` or somewhere below it (symbolic links resolved).
+    static func isInside(_ url: URL, _ folder: URL) -> Bool {
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let base = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        return path == base || path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
 
     /// A replaced item is swapped in only once the copy is complete.
