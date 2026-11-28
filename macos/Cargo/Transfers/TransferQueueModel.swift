@@ -113,6 +113,10 @@ final class TransferQueueModel {
 
     /// A transfer completed or failed: reload its destination list.
     @ObservationIgnored var onReload: ((FfiDirection) -> Void)?
+    /// A detached queue is done with its connection: at `detach` if it is
+    /// idle, otherwise once its round ends (Linux: the last reference to
+    /// the connection drops).
+    @ObservationIgnored var onRelease: ((FfiConnection) -> Void)?
 
     private struct Core {
         let queue: FfiTransferQueue
@@ -156,12 +160,13 @@ final class TransferQueueModel {
     }
 
     /// Stop using the current queue. Transfers still running in it keep
-    /// reporting until its round ends.
+    /// reporting until its round ends; its connection is released then.
     func detach() {
         guard let (tag, core) = current else { return }
         current = nil
         if !core.queue.isRunning() {
             cores[tag] = nil
+            onRelease?(core.connection)
         }
     }
 
@@ -266,8 +271,8 @@ final class TransferQueueModel {
             notifier(summary)
             _ = cores[tag]?.queue.clearFinished()
             removeFinishedRows()
-            if current?.tag != tag {
-                cores[tag] = nil
+            if current?.tag != tag, let core = cores.removeValue(forKey: tag) {
+                onRelease?(core.connection)
             }
             if let activity = activities.removeValue(forKey: tag) {
                 ProcessInfo.processInfo.endActivity(activity)

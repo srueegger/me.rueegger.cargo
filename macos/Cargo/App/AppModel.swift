@@ -50,6 +50,11 @@ enum SiteActivation: Equatable {
 @MainActor
 @Observable
 final class AppModel {
+    /// Opens a connection to a site (the real server outside tests).
+    typealias Connector = @MainActor (FfiSite, String?) async throws -> FfiConnection
+    /// Closes a connection nothing uses any more.
+    typealias Closer = @Sendable (FfiConnection) async -> Void
+
     var sites: SitesModel
     let browser: BrowserModel
     let transfers: TransferQueueModel
@@ -63,14 +68,27 @@ final class AppModel {
     var passwordPrompt: FfiSite?
     var siteManager: SiteManagerRequest?
 
+    @ObservationIgnored private let connector: Connector
+    @ObservationIgnored private let closer: Closer
+    /// Released while a connect was running; closed once it has finished.
+    @ObservationIgnored private var pendingClose: [FfiConnection] = []
+
     init(
         sites: SitesModel = SitesModel(),
         browser: BrowserModel = BrowserModel(),
-        transfers: TransferQueueModel = TransferQueueModel()
+        transfers: TransferQueueModel = TransferQueueModel(),
+        connector: @escaping Connector = { site, secret in
+            try await FfiConnection.connect(site: site, secret: secret)
+        },
+        closer: @escaping Closer = { connection in
+            try? await connection.disconnect()
+        }
     ) {
         self.sites = sites
         self.browser = browser
         self.transfers = transfers
+        self.connector = connector
+        self.closer = closer
         browser.onConnectionError = { [weak self] message, connection in
             Task { await self?.handleConnectionError(message, from: connection) }
         }
@@ -82,6 +100,9 @@ final class AppModel {
         }
         transfers.onReload = { [weak self] direction in
             self?.reloadAfterTransfer(direction)
+        }
+        transfers.onRelease = { [weak self] connection in
+            self?.close(connection)
         }
     }
 
@@ -103,36 +124,49 @@ final class AppModel {
         }
     }
 
+    /// Like Linux, the old connection is only detached: a round still
+    /// running in its queue keeps it until the round ends
+    /// (`transfers.onRelease`), and closing it never delays this connect.
     func connect(_ site: FfiSite, secret: String?) async {
         guard !isConnecting else { return }
         isConnecting = true
-        defer { isConnecting = false }
+        defer {
+            isConnecting = false
+            let released = pendingClose
+            pendingClose = []
+            released.forEach(close)
+        }
         do {
-            let new = try await FfiConnection.connect(site: site, secret: secret)
-            // Switch synchronously before awaiting the old connection, so
-            // nothing of it is attached while it shuts down
-            let old = connection
+            let new = try await connector(site, secret)
             browser.detach()
             transfers.detach()
             connection = new
             transfers.attach(new)
             connectedSiteID = site.id
             showFiles(of: site, on: new)
-            if let old {
-                try? await old.disconnect()
-            }
         } catch {
             errorMessage = String(localized: "Connection failed: \(Self.message(for: error))")
         }
     }
 
+    /// Detach the connection; its queue releases it (see `connect`).
     func disconnect() async {
-        guard let old = connection else { return }
+        guard connection != nil else { return }
         browser.detach()
         transfers.detach()
         connection = nil
         connectedSiteID = nil
-        try? await old.disconnect()
+    }
+
+    /// Close a connection nothing uses any more, in the background; during
+    /// a connect only after it has finished.
+    private func close(_ connection: FfiConnection) {
+        guard !isConnecting else {
+            pendingClose.append(connection)
+            return
+        }
+        let closer = closer
+        Task.detached { await closer(connection) }
     }
 
     /// A failed remote listing means the connection is gone (Linux:
