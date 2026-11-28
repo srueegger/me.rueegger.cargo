@@ -6,6 +6,7 @@
 // the Free Software Foundation; either version 2 of the License, or
 // (at your option) any later version.
 
+import AppKit
 import SwiftUI
 
 extension FfiProtocol {
@@ -19,19 +20,37 @@ extension FfiProtocol {
     }
 }
 
-/// Saved connections. A click connects, or disconnects the active one.
+/// Saved connections. Activating a row (click, Return, accessibility
+/// selection or press) connects, or disconnects the active one; arrow keys
+/// only move the selection.
 struct SidebarView: View {
     @Bindable var model: AppModel
     @State private var pendingDelete: FfiSite?
+    /// Mirrors the active connection (none when disconnected), as on Linux.
+    @State private var selection: String?
+    /// Mouse event whose selection change already activated a row, so the
+    /// row's tap for the same click is not handled twice.
+    @State private var selectingMouseEvent: Int?
 
     var body: some View {
-        // Selection mirrors the active connection (none when disconnected),
-        // as on Linux; clicks are handled per row.
-        List(selection: .constant(model.connectedSiteID)) {
+        List(selection: selectionBinding) {
             ForEach(model.sites.sites) { site in
                 row(site)
                     .tag(site.id)
             }
+        }
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let id = ids.first, let site = model.sites.site(id: id) {
+                menu(for: site)
+            }
+        } primaryAction: { ids in
+            // Return on the selected row; double-clicks are already handled
+            // as clicks
+            guard NSApp.currentEvent?.type == .keyDown, let id = ids.first else { return }
+            activate(id)
+        }
+        .onChange(of: model.connectedSiteID, initial: true) { _, id in
+            selection = id
         }
         .overlay {
             if model.sites.sites.isEmpty {
@@ -90,23 +109,61 @@ struct SidebarView: View {
         }
         .contentShape(Rectangle())
         .help(Text(verbatim: "\(site.username)@\(site.host)"))
-        .onTapGesture {
-            Task { await model.activate(site) }
+        // A click on the already selected row changes no selection
+        .simultaneousGesture(TapGesture().onEnded {
+            guard let event = NSApp.currentEvent, event.clickCount == 1,
+                  event.eventNumber != selectingMouseEvent
+            else { return }
+            activate(site.id)
+        })
+        .accessibilityAction { activate(site.id) }
+    }
+
+    @ViewBuilder
+    private func menu(for site: FfiSite) -> some View {
+        let isConnected = model.connectedSiteID == site.id
+        // Disconnect only for the active connection, Edit and Delete only
+        // for the others
+        Button("Disconnect") {
+            Task { await model.disconnect() }
         }
-        .contextMenu {
-            // Disconnect only for the active connection, Edit and Delete
-            // only for the others
-            Button("Disconnect") {
-                Task { await model.disconnect() }
-            }
-            .disabled(!isConnected)
-            Divider()
-            Button("Edit") {
-                model.siteManager = SiteManagerRequest(selectedSiteID: site.id)
-            }
+        .disabled(!isConnected)
+        Divider()
+        Button("Edit") {
+            model.siteManager = SiteManagerRequest(selectedSiteID: site.id)
+        }
+        .disabled(isConnected)
+        Button("Delete") { pendingDelete = site }
             .disabled(isConnected)
-            Button("Delete") { pendingDelete = site }
-                .disabled(isConnected)
+    }
+
+    /// Clicks and accessibility selection activate; keyboard navigation
+    /// (arrow keys, type-select) only selects.
+    private var selectionBinding: Binding<String?> {
+        Binding {
+            selection
+        } set: { newValue in
+            selection = newValue
+            guard let newValue else { return }
+            let event = NSApp.currentEvent
+            switch event?.type {
+            case .keyDown:
+                return
+            case .leftMouseDown, .leftMouseUp:
+                selectingMouseEvent = event?.eventNumber
+            default:
+                break
+            }
+            activate(newValue)
+        }
+    }
+
+    private func activate(_ id: String) {
+        guard let site = model.sites.site(id: id) else { return }
+        Task {
+            await model.activate(site)
+            // A failed or cancelled attempt keeps showing the active site
+            selection = model.connectedSiteID
         }
     }
 

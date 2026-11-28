@@ -18,6 +18,34 @@ struct SiteManagerRequest: Identifiable {
     var createsSite = false
 }
 
+/// What activating a sidebar row does (like `src/window/sidebar.rs`).
+enum SiteActivation: Equatable {
+    case connect(secret: String?)
+    case promptForSecret
+    case disconnect
+
+    /// The active site disconnects; agent sites connect directly; password
+    /// and key-file sites use the stored secret or ask for one.
+    static func decide(
+        site: FfiSite,
+        connectedSiteID: String?,
+        storedSecret: @autoclosure () -> String?
+    ) -> SiteActivation {
+        if connectedSiteID == site.id {
+            return .disconnect
+        }
+        switch site.auth {
+        case .agent:
+            return .connect(secret: nil)
+        case .password, .keyFile:
+            if let secret = storedSecret() {
+                return .connect(secret: secret)
+            }
+            return .promptForSecret
+        }
+    }
+}
+
 /// Window-wide state: saved sites and the one active connection.
 @MainActor
 @Observable
@@ -37,22 +65,21 @@ final class AppModel {
         self.sites = sites
     }
 
-    /// Sidebar click: disconnect the active site, otherwise connect with the
-    /// stored secret, asking for it only when none is stored (like Linux).
+    /// Sidebar activation: disconnect the active site, otherwise connect
+    /// with the stored secret, asking for it only when none is stored.
     func activate(_ site: FfiSite) async {
-        if connectedSiteID == site.id {
+        let action = SiteActivation.decide(
+            site: site,
+            connectedSiteID: connectedSiteID,
+            storedSecret: sites.password(for: site.id)
+        )
+        switch action {
+        case .disconnect:
             await disconnect()
-            return
-        }
-        switch site.auth {
-        case .agent:
-            await connect(site, secret: nil)
-        case .password, .keyFile:
-            if let stored = sites.password(for: site.id) {
-                await connect(site, secret: stored)
-            } else {
-                passwordPrompt = site
-            }
+        case .connect(let secret):
+            await connect(site, secret: secret)
+        case .promptForSecret:
+            passwordPrompt = site
         }
     }
 
