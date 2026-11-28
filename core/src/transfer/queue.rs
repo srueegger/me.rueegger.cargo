@@ -45,10 +45,17 @@ pub struct QueueSummary {
     pub last_completed: Option<(String, Direction)>,
 }
 
+/// Receives everything the queue does.
+///
+/// Callbacks run on a tokio thread, some of them while the queue's internal
+/// lock is held (that is what keeps the order of events fixed). They must
+/// return quickly and must not call back into the queue; forward the event
+/// to the frontend's own thread instead.
 pub trait TransferObserver: Send + Sync {
     fn item_added(&self, info: TransferInfo);
     fn status_changed(&self, id: TransferId, status: Status, error: Option<String>);
     fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>);
+    /// No queued item is left. `summary` covers only this round.
     fn queue_drained(&self, summary: QueueSummary);
 }
 
@@ -64,15 +71,19 @@ struct State {
     items: Vec<TransferInfo>,
     running: bool,
     policy: Option<ConflictAction>,
-    last_completed: Option<(String, Direction)>,
+    /// Results of the current round.
+    round: QueueSummary,
 }
+
+/// Process-wide, so ids stay unique when a frontend mirrors several queues
+/// (e.g. a finishing queue of a closed connection next to a new one).
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct TransferQueue {
     conn: Arc<ConnectionHandle>,
     observer: Arc<dyn TransferObserver>,
     resolver: Arc<dyn ConflictResolver>,
     state: Mutex<State>,
-    next_id: AtomicU64,
 }
 
 impl TransferQueue {
@@ -86,8 +97,12 @@ impl TransferQueue {
             observer,
             resolver,
             state: Mutex::new(State::default()),
-            next_id: AtomicU64::new(1),
         })
+    }
+
+    /// The connection this queue transfers over.
+    pub fn connection(&self) -> &Arc<ConnectionHandle> {
+        &self.conn
     }
 
     /// Append `requests` and start working if idle.
@@ -97,7 +112,7 @@ impl TransferQueue {
             let mut state = self.state.lock().unwrap();
             for request in requests {
                 let info = TransferInfo {
-                    id: TransferId(self.next_id.fetch_add(1, Ordering::SeqCst)),
+                    id: TransferId(NEXT_ID.fetch_add(1, Ordering::SeqCst)),
                     request,
                     status: Status::Queued,
                 };
@@ -144,9 +159,9 @@ impl TransferQueue {
                     None => {
                         state.running = false;
                         state.policy = None;
-                        let summary = Self::summary(&mut state);
-                        drop(state);
-                        self.observer.queue_drained(summary);
+                        // Under the lock: a round started by a concurrent
+                        // enqueue can only report after this one ended.
+                        self.observer.queue_drained(std::mem::take(&mut state.round));
                         None
                     }
                 }
@@ -163,28 +178,18 @@ impl TransferQueue {
                 if let Some(item) = state.items.iter_mut().find(|i| i.id == id) {
                     item.status = status;
                 }
+                match (status, request.direction) {
+                    (Status::Completed, Direction::Upload) => state.round.uploads_completed += 1,
+                    (Status::Completed, Direction::Download) => state.round.downloads_completed += 1,
+                    (Status::Failed, _) => state.round.failed += 1,
+                    _ => {}
+                }
                 if status == Status::Completed {
-                    state.last_completed = Some((request.filename.clone(), request.direction));
+                    state.round.last_completed = Some((request.filename.clone(), request.direction));
                 }
             }
             self.observer.status_changed(id, status, error);
         }
-    }
-
-    fn summary(state: &mut State) -> QueueSummary {
-        let mut summary = QueueSummary {
-            last_completed: state.last_completed.take(),
-            ..Default::default()
-        };
-        for item in &state.items {
-            match (item.status, item.request.direction) {
-                (Status::Completed, Direction::Upload) => summary.uploads_completed += 1,
-                (Status::Completed, Direction::Download) => summary.downloads_completed += 1,
-                (Status::Failed, _) => summary.failed += 1,
-                _ => {}
-            }
-        }
-        summary
     }
 
     /// Conflict check and transfer. `Ok(false)` = skipped.
@@ -504,6 +509,29 @@ mod tests {
         let summary = f.wait_drained();
         assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Failed));
         assert_eq!(summary.failed, 1);
+    }
+
+    #[test]
+    fn ids_are_unique_across_queues() {
+        let a = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        let b = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        let ids_a = a.queue.enqueue(vec![a.upload("x.txt", b"1")]);
+        let ids_b = b.queue.enqueue(vec![b.upload("x.txt", b"1")]);
+        a.wait_drained();
+        b.wait_drained();
+        assert_ne!(ids_a[0], ids_b[0]);
+    }
+
+    #[test]
+    fn summary_counts_only_this_round() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        f.queue.enqueue(vec![f.upload("a.txt", b"1"), f.upload("b.txt", b"2")]);
+        f.wait_drained();
+        // No clear_finished in between: round 2 must still report only itself.
+        f.queue.enqueue(vec![f.upload("c.txt", b"3")]);
+        let summary = f.wait_drained();
+        assert_eq!(summary.uploads_completed, 1);
+        assert_eq!(summary.last_completed, Some(("c.txt".into(), Direction::Upload)));
     }
 
     #[test]
