@@ -125,7 +125,8 @@ struct SiteManagerView: View {
                     Image(systemName: "minus").frame(width: 24, height: 20)
                 }
                 .help("Delete Site")
-                .disabled(selectedID == nil)
+                // Like the sidebar's menu: not the active connection
+                .disabled(selectedID == nil || selectedID == model.connectedSiteID)
                 Spacer()
             }
             .buttonStyle(.borderless)
@@ -173,7 +174,7 @@ struct SiteManagerView: View {
     }
 
     private func deleteSelected() {
-        guard let id = selectedID else { return }
+        guard let id = selectedID, id != model.connectedSiteID else { return }
         // Clear the selection first so the old password is not stored again
         draft = nil
         perform { try sites.delete(id: id) }
