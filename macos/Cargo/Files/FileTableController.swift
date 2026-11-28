@@ -44,6 +44,8 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
     var controlsPreview = false
     var previewGeneration = 0
     var previewItems: [URL] = []
+    /// Downloads for the panel's current items.
+    var previewTask: Task<Void, Never>?
     private var rows: [FfiEntry] = []
     private var shownPath: String?
     private var icons: [String: NSImage] = [:]

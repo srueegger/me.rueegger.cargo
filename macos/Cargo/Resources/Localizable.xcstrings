@@ -601,6 +601,16 @@
         }
       }
     },
+    "File too large for preview": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datei zu gross für die Vorschau"
+          }
+        }
+      }
+    },
     "Folder created": {
       "localizations": {
         "de": {

@@ -21,6 +21,16 @@ enum PreviewCache {
         return folder.appendingPathComponent(name)
     }
 
+    /// Delete one preview, with its folder if it is one of `newLocation`.
+    static func remove(_ url: URL) {
+        let folder = url.deletingLastPathComponent()
+        if folder.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path {
+            try? FileManager.default.removeItem(at: folder)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     static func removeAll() {
         try? FileManager.default.removeItem(at: directory)
     }
@@ -56,22 +66,31 @@ extension FileTableController: @preconcurrency QLPreviewPanelDataSource, @precon
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
         MainActor.assumeIsolated {
             controlsPreview = false
+            previewGeneration += 1
+            previewTask?.cancel()
+            previewTask = nil
+            previewItems = []
             panel.dataSource = nil
             panel.delegate = nil
         }
     }
 
     /// Items of the current selection, in table order; called again when
-    /// the selection changes while the panel is ours.
+    /// the selection changes while the panel is ours. The previous
+    /// selection's downloads stop.
     func loadPreviewItems() {
         guard controlsPreview else { return }
         previewGeneration += 1
+        previewTask?.cancel()
         let generation = previewGeneration
         let entries = selectedRows
         let model = model
-        Task {
-            let urls = await model.previewURLs(for: entries)
-            guard generation == previewGeneration, controlsPreview else { return }
+        previewTask = Task { [weak self] in
+            let urls = await model.previewURLs(for: entries) {
+                guard let self else { return false }
+                return generation == self.previewGeneration && self.controlsPreview
+            }
+            guard let self, generation == previewGeneration, controlsPreview else { return }
             previewItems = urls
             QLPreviewPanel.shared()?.reloadData()
         }

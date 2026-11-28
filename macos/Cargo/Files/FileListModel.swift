@@ -166,15 +166,23 @@ final class FileListModel {
         }
     }
 
+    /// Remote files above this size are not downloaded for Quick Look.
+    static let previewSizeLimit: UInt64 = 50 * 1024 * 1024
+
     /// `entries` of this folder as local files for Quick Look. Remote files
     /// are downloaded first (once per version), with "Loading…" in the
-    /// status line; remote folders are left out.
-    func previewURLs(for entries: [FfiEntry]) async -> [URL] {
+    /// status line; remote folders and files above `previewSizeLimit` are
+    /// left out. Stops before the next download once the task is cancelled
+    /// or `isCurrent` says the selection was replaced; a preview finished
+    /// for a replaced selection is deleted again.
+    func previewURLs(for entries: [FfiEntry], isCurrent: () -> Bool = { true }) async -> [URL] {
         let dir = path
         guard side == .remote else {
             return entries.map { URL(fileURLWithPath: Self.child($0.name, of: dir)) }
         }
-        let files = entries.filter { !$0.isDir }
+        let folderless = entries.filter { !$0.isDir }
+        let files = folderless.filter { $0.size <= Self.previewSizeLimit }
+        let tooLarge = files.count < folderless.count
         let keys = files.map { "\(Self.child($0.name, of: dir))\u{0}\($0.size)\u{0}\($0.modified ?? 0)" }
         let loading = String(localized: "Loading…")
         let previous = status
@@ -183,13 +191,23 @@ final class FileListModel {
         }
         var urls: [URL] = []
         var failure: String?
+        var stale = false
         for (file, key) in zip(files, keys) {
             if let cached = previews[key] {
                 urls.append(cached)
                 continue
             }
+            guard !Task.isCancelled, isCurrent() else {
+                stale = true
+                break
+            }
             do {
                 let url = try await source.previewURL(for: Self.child(file.name, of: dir))
+                guard !Task.isCancelled, isCurrent() else {
+                    PreviewCache.remove(url)
+                    stale = true
+                    break
+                }
                 previews[key] = url
                 urls.append(url)
             } catch {
@@ -197,10 +215,16 @@ final class FileListModel {
             }
         }
         // Only if nothing else (a reload) took the status line meanwhile
-        if status == loading {
-            status = failure.map { String(localized: "Error: \($0)") } ?? previous
+        if status == loading || (tooLarge && status == previous) {
+            if let failure {
+                status = String(localized: "Error: \(failure)")
+            } else if tooLarge, !stale {
+                status = String(localized: "File too large for preview")
+            } else {
+                status = previous
+            }
         }
-        return urls
+        return stale ? [] : urls
     }
 
     /// Folders first, then by the sort keys in order, then by name.
