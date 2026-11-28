@@ -21,6 +21,7 @@
 
 pub mod connection;
 pub mod format;
+pub mod local;
 pub mod protocol;
 pub mod sites;
 pub mod transfer;
