@@ -65,12 +65,8 @@ final class AppModel {
     init(sites: SitesModel = SitesModel(), browser: BrowserModel = BrowserModel()) {
         self.sites = sites
         self.browser = browser
-        // A failed remote listing means the connection is gone (Linux:
-        // `connection-error` → disconnect)
-        browser.onConnectionError = { [weak self] message in
-            guard let self, self.connection != nil else { return }
-            self.errorMessage = String(localized: "Error: \(message)")
-            Task { await self.disconnect() }
+        browser.onConnectionError = { [weak self] message, connection in
+            Task { await self?.handleConnectionError(message, from: connection) }
         }
     }
 
@@ -98,12 +94,16 @@ final class AppModel {
         defer { isConnecting = false }
         do {
             let new = try await FfiConnection.connect(site: site, secret: secret)
-            if let old = connection {
-                try? await old.disconnect()
-            }
+            // Switch synchronously before awaiting the old connection, so
+            // nothing of it is attached while it shuts down
+            let old = connection
+            browser.detach()
             connection = new
             connectedSiteID = site.id
             showFiles(of: site, on: new)
+            if let old {
+                try? await old.disconnect()
+            }
         } catch {
             errorMessage = String(localized: "Connection failed: \(Self.message(for: error))")
         }
@@ -117,12 +117,21 @@ final class AppModel {
         try? await old.disconnect()
     }
 
+    /// A failed remote listing means the connection is gone (Linux:
+    /// `connection-error` → disconnect). Errors of a connection that is no
+    /// longer the current one are ignored.
+    func handleConnectionError(_ message: String, from failed: FfiConnection) async {
+        guard let connection, connection === failed else { return }
+        errorMessage = String(localized: "Error: \(message)")
+        await disconnect()
+    }
+
     /// Remote list at the site's remote folder or the server's start
     /// folder; local list at the site's local folder if it exists.
     private func showFiles(of site: FfiSite, on connection: FfiConnection) {
         let remoteDir = site.remoteDir.flatMap { $0.isEmpty ? nil : $0 } ?? connection.currentDir()
         let remote = FileListModel(side: .remote, source: RemoteSource(connection: connection), path: remoteDir)
-        browser.attach(remote)
+        browser.attach(remote, connection: connection)
         Task { await remote.reload() }
         if let localDir = site.localDir, !localDir.isEmpty, BrowserModel.isDirectory(localDir) {
             let local = browser.local

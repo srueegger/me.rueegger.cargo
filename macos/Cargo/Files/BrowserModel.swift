@@ -20,8 +20,8 @@ final class BrowserModel {
     var syncNavigation = false
     private(set) var showHidden = false
 
-    /// A remote listing failed (the connection is gone).
-    @ObservationIgnored var onConnectionError: ((String) -> Void)?
+    /// A remote listing of that connection failed (the connection is gone).
+    @ObservationIgnored var onConnectionError: ((String, FfiConnection) -> Void)?
     /// Uploads entries of the local list or downloads entries of the remote
     /// list; set by the transfer queue (Task 7). `nil` disables transfers.
     var onTransfer: ((Side, [FfiEntry]) -> Void)?
@@ -40,7 +40,9 @@ final class BrowserModel {
         }
     }
 
-    func attach(_ remote: FileListModel) {
+    /// Show the remote list of `connection`; its listing errors are
+    /// reported together with that connection.
+    func attach(_ remote: FileListModel, connection: FfiConnection) {
         remote.showHidden = showHidden
         remote.onNavigate = { [weak self] event in
             self?.follow(event, from: .remote)
@@ -51,7 +53,7 @@ final class BrowserModel {
         remote.onConnectionError = { [weak self, weak remote] message in
             // A list from an earlier connection no longer counts
             guard let self, let remote, self.remote === remote else { return }
-            self.onConnectionError?(message)
+            self.onConnectionError?(message, connection)
         }
         self.remote = remote
     }

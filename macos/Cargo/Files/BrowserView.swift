@@ -18,21 +18,10 @@ struct BrowserView: View {
     private var browser: BrowserModel { model.browser }
 
     var body: some View {
-        HSplitView {
-            FilePanelView(model: browser.local)
-                .frame(minWidth: 320, idealWidth: 480, maxWidth: .infinity)
-            Group {
-                if let remote = browser.remote {
-                    FilePanelView(model: remote)
-                        .id(ObjectIdentifier(remote))
-                } else if model.isConnecting {
-                    ProgressView("Connecting…")
-                } else {
-                    ContentUnavailableView("Not connected to a server", systemImage: "network.slash")
-                }
-            }
-            .frame(minWidth: 320, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
-        }
+        EvenSplitView(
+            left: FilePanelView(model: browser.local),
+            right: RemotePane(model: model)
+        )
         .toolbar {
             ToolbarItemGroup {
                 Button {
@@ -91,6 +80,23 @@ struct BrowserView: View {
             if let id, model.sites.site(id: id)?.syncBrowsing == true {
                 syncNavigation = true
             }
+        }
+    }
+}
+
+/// The remote list while connected, otherwise a placeholder.
+struct RemotePane: View {
+    let model: AppModel
+
+    var body: some View {
+        if let remote = model.browser.remote {
+            FilePanelView(model: remote)
+                .id(ObjectIdentifier(remote))
+        } else if model.isConnecting {
+            ProgressView("Connecting…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ContentUnavailableView("Not connected to a server", systemImage: "network.slash")
         }
     }
 }

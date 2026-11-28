@@ -30,7 +30,7 @@ final class BrowserModelTests: XCTestCase {
         let local = FileListModel(side: .local, source: LocalSource(), path: directory.path)
         let browser = BrowserModel(local: local)
         let remote = FileListModel(side: .remote, source: FakeSource(entries: []), path: "/srv")
-        browser.attach(remote)
+        browser.attach(remote, connection: testMemoryConnection())
         return (browser, remote)
     }
 
@@ -76,13 +76,13 @@ final class BrowserModelTests: XCTestCase {
         let local = FileListModel(side: .local, source: LocalSource(), path: directory.path)
         let browser = BrowserModel(local: local)
         var reported: [String] = []
-        browser.onConnectionError = { reported.append($0) }
+        browser.onConnectionError = { message, _ in reported.append(message) }
         let remote = FileListModel(
             side: .remote,
             source: FakeSource([.failure(.Connection("gone"))]),
             path: "/srv"
         )
-        browser.attach(remote)
+        browser.attach(remote, connection: testMemoryConnection())
 
         await remote.reload()
         XCTAssertEqual(reported, ["gone"])
