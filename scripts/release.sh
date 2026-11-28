@@ -89,9 +89,9 @@ for po in ("po/en.po", "po/de.po"):
     )
 
 # Keep the workspace packages in Cargo.lock in step, so 'cargo test --locked'
-# in CI does not fail on a stale lock file. Both share the workspace version.
+# in CI does not fail on a stale lock file. All share the workspace version.
 lock = read("Cargo.lock")
-for package in ("cargo-app", "cargo-core"):
+for package in ("cargo-app", "cargo-core", "cargo-ffi"):
     lock, count = re.subn(
         rf'(\[\[package\]\]\nname = "{package}"\nversion = ")({VERSION_RE})(")',
         rf"\g<1>{cargo_version}\g<3>",
