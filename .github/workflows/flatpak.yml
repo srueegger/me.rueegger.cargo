@@ -161,6 +161,8 @@ jobs:
           # The runner has no usable login keychain. xcodebuild only passes
           # TEST_RUNNER_-prefixed variables on to the test process.
           TEST_RUNNER_CARGO_SKIP_KEYCHAIN_TESTS: '1'
+          # Shared runners sort slower than a developer Mac
+          TEST_RUNNER_CARGO_SORT_BUDGET_MS: '150'
         run: |
           cd macos
           xcodegen

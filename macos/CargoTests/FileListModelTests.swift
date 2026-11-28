@@ -138,7 +138,11 @@ final class FileListModelTests: XCTestCase {
             XCTAssertEqual(rows.count, 10_000)
         }
 
+        // 50 ms on a developer Mac; shared CI runners are slower and set
+        // CARGO_SORT_BUDGET_MS (via TEST_RUNNER_) to a looser bound
+        let budget = ProcessInfo.processInfo.environment["CARGO_SORT_BUDGET_MS"]
+            .flatMap(Int.init) ?? 50
         let median = durations.sorted()[durations.count / 2]
-        XCTAssertLessThan(median, .milliseconds(50), "median sort time \(median)")
+        XCTAssertLessThan(median, .milliseconds(budget), "median sort time \(median)")
     }
 }
