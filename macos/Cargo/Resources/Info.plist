@@ -24,6 +24,8 @@
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Cargo connects to FTP and SFTP servers on your local network.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Samuel Rüegger</string>
 </dict>
