@@ -13,6 +13,34 @@
 
 ## Architecture
 
+### Workspace: Core and GNOME App
+
+The Rust code is a Cargo workspace with two packages:
+
+- **`cargo-core`** (`core/`): toolkit-independent library, no GTK, GLib,
+  libsecret or gettext. It holds everything a second frontend (e.g. a native
+  macOS app) would reuse:
+  - `protocol/`: FTP, FTPS, SFTP behind the `Protocol` trait, plus the
+    integration tests
+  - `connection.rs`: `ConnectionHandle`, runs protocol calls on a shared
+    tokio runtime and returns results via `async-channel` (`Send + Sync`)
+  - `sites.rs`: `SiteProfile` / `SiteStore` (`sites.json`); the default
+    location comes from `dirs::data_dir()`, which matches GLib's
+    `user_data_dir()` on Linux and inside the Flatpak
+  - `transfer/`: what to do when a destination exists (`ConflictAction`,
+    `should_transfer`, rename scheme)
+  - `format.rs`: human-readable sizes
+- **`cargo-app`** (repo root, `src/`): the GNOME app. UI, dialogs, the
+  transfer queue (`gio::ListStore` of GObject items), the keyring
+  (libsecret) and gettext stay here.
+
+CI and `scripts/vm-test.sh` fail if `cargo-core` gains a dependency on a
+GNOME library. Both packages share the workspace version.
+
+Not yet in the core: the transfer queue orchestration (`src/transfer/queue.rs`)
+is tied to `gio::ListStore`, GObject items, the overwrite dialog and the file
+panels. Moving it needs an event interface between core and frontend.
+
 ### Build System
 
 The project uses Meson as the primary build system, which delegates to Cargo for Rust compilation.
@@ -53,7 +81,7 @@ See `CargoWindow` for the reference implementation.
 
 ### Async Model
 
-- **Tokio Runtime**: Static runtime for network I/O (suppaftp, russh)
+- **Tokio Runtime**: Static runtime for network I/O (suppaftp, russh), owned by `cargo-core`
 - **async-channel**: Communication from Tokio threads to GTK main thread
 - **glib::spawn_future_local**: UI-safe async operations on the GTK main loop
 - GTK widgets are NEVER accessed from Tokio threads
@@ -139,7 +167,7 @@ the VM).
 
 ### Protocol integration tests
 
-`src/protocol/tests.rs` exercises the whole `Protocol` trait (connect,
+`core/src/protocol/tests.rs` exercises the whole `Protocol` trait (connect,
 list, mkdir, upload with progress, download, rename, chmod, delete) for FTP,
 FTPS and SFTP (password and key file), plus rejection of a wrong password.
 The tests are `#[ignore]`d by default. `scripts/vm-protocol-test.sh` sets up
@@ -262,7 +290,16 @@ When updating screenshots, remember to copy them into `docs/screenshots/` as wel
 
 ```
 me.rueegger.cargo/
-├── Cargo.toml              # Rust package manifest
+├── Cargo.toml              # Workspace + GNOME app package (cargo-app)
+├── core/                   # cargo-core: toolkit-independent library
+│   ├── Cargo.toml
+│   └── src/
+│       ├── lib.rs
+│       ├── connection.rs   # ConnectionHandle (tokio ↔ frontend bridge)
+│       ├── sites.rs        # Site profile persistence (sites.json)
+│       ├── format.rs       # format_size
+│       ├── transfer/       # Conflict decisions for existing destinations
+│       └── protocol/       # Protocol trait, FTP/FTPS, SFTP, integration tests
 ├── build.rs                # GResource compilation
 ├── meson.build             # Root Meson config
 ├── meson.options           # Build profile option
@@ -303,11 +340,8 @@ me.rueegger.cargo/
     ├── main.rs
     ├── config.rs
     ├── application.rs
-    ├── utils.rs            # Shared utilities (format_size, etc.)
-    ├── connection.rs       # Async connection handle (tokio ↔ GTK bridge)
     ├── file_item.rs        # GObject wrapper for file list entries
     ├── file_panel.rs       # Dual-pane file browser panel widget
-    ├── site_manager.rs     # Site profile persistence (JSON)
     ├── keyring.rs          # Password storage via libsecret (system keyring)
     │
     ├── window/             # Main application window
@@ -323,24 +357,18 @@ me.rueegger.cargo/
     ├── transfer/           # Transfer system
     │   ├── mod.rs          # Re-exports
     │   ├── item.rs         # GObject wrapper for transfer queue entries
-    │   └── queue.rs        # Transfer queue logic and conflict handling
+    │   └── queue.rs        # Transfer queue (GTK-bound; decisions come from cargo-core)
     │
     ├── dialogs/
     │   ├── mod.rs
     │   ├── chmod_dialog.rs
     │   ├── delete_dialog.rs
-    │   ├── overwrite_dialog.rs
+    │   ├── overwrite_dialog.rs  # UI only; ConflictAction etc. from cargo-core
     │   ├── rename_dialog.rs
     │   └── site_manager/   # Site manager dialog
     │       ├── mod.rs      # imp struct, signals, coordination
     │       ├── form.rs     # Form population, saving, field handlers
     │       └── actions.rs  # CRUD, connect, file browser dialogs
-    │
-    └── protocol/
-        ├── mod.rs          # Protocol trait + types + factory
-        ├── error.rs        # Unified error types
-        ├── ftp.rs          # FTP/FTPS via suppaftp
-        └── sftp.rs         # SFTP via russh + russh-sftp
 ```
 
 ### Module Splitting Convention

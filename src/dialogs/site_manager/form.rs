@@ -5,7 +5,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 
 use crate::keyring;
-use crate::site_manager::{AuthMethodType, SerializableProtocol, SiteProfile};
+use cargo_core::sites::{AuthMethodType, SerializableProtocol, SiteProfile};
 
 use super::CargoSiteManagerDialog;
 

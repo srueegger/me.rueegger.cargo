@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! CARGO_IT_HOST=127.0.0.1 CARGO_IT_USER=... CARGO_IT_PASS=... \
-//!     cargo test -- --ignored --test-threads=1
+//!     cargo test -p cargo-core -- --ignored --test-threads=1
 //! ```
 //!
 //! `CARGO_IT_KEY` (path to an unencrypted private key accepted by the user)

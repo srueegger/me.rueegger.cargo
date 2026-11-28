@@ -18,7 +18,12 @@ multipass exec "$VM_NAME" -- bash -lc "
     # src/config.rs reads these via env!(); normally Meson sets them.
     APP_ID=me.rueegger.cargo GETTEXT_PACKAGE=cargo-app \\
         LOCALEDIR=/usr/local/share/locale PKGDATADIR=/usr/local/share/cargo-app \\
-        CARGO_TARGET_DIR=~/build/target cargo test --locked
+        CARGO_TARGET_DIR=~/build/target cargo test --workspace --locked
+    # The core is shared with other frontends and must not pull in GTK.
+    if cargo tree -p cargo-core -e normal --locked | grep -E -i '\\b(glib|gio|gtk4?|libadwaita|libsecret|gettext-rs)\\b'; then
+        echo 'cargo-core depends on a GNOME library' >&2
+        exit 1
+    fi
     meson compile -C ~/build
     meson test -C ~/build --print-errorlogs
     appstreamcli validate --no-net ~/build/data/me.rueegger.cargo.metainfo.xml

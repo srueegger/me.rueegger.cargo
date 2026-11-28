@@ -80,6 +80,14 @@ Flatpak builds for x86_64 and aarch64 are produced by GitHub Actions.
 
 ## Contributing
 
+### Project Structure
+
+The code is a Cargo workspace:
+
+- `core/` (`cargo-core`): FTP, FTPS and SFTP, connections, saved sites and
+  transfer decisions. It has no GTK or GNOME dependencies.
+- `src/` (`cargo-app`): the GNOME app built with GTK 4 and libadwaita.
+
 ### Releasing a New Version
 
 Cargo follows the GNOME version scheme: `51.0` is the first release for

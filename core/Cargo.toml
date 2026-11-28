@@ -1,0 +1,31 @@
+[package]
+name = "cargo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Toolkit-independent core of Cargo: FTP/FTPS/SFTP protocols, connections and site profiles"
+
+# No GTK or GLib dependencies here: the core is shared with other frontends.
+
+[dependencies]
+# Protocol layer
+suppaftp = { version = "13.1", features = ["tokio-rustls-aws-lc-rs"] }
+rustls-native-certs = "0.8"
+russh = "0.65"
+russh-sftp = "4.0"
+
+# Async runtime
+tokio = { version = "1.49", features = ["rt-multi-thread", "fs", "io-util", "sync", "time"] }
+async-trait = "0.1"
+async-channel = "2.5"
+
+# Serialization and site profiles
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.0", features = ["v4"] }
+dirs = "7.0"
+
+# Utilities
+thiserror = "2.0"
+log = "0.4"

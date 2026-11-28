@@ -52,7 +52,15 @@ jobs:
           GETTEXT_PACKAGE: cargo-app
           LOCALEDIR: /usr/local/share/locale
           PKGDATADIR: /usr/local/share/cargo-app
-        run: cargo test --locked
+        run: cargo test --workspace --locked
+
+      # The core is shared with other frontends and must not pull in GTK.
+      - name: Core stays toolkit-independent
+        run: |
+          if cargo tree -p cargo-core -e normal --locked | grep -E -i '\b(glib|gio|gtk4?|libadwaita|libsecret|gettext-rs)\b'; then
+            echo "cargo-core depends on a GNOME library" >&2
+            exit 1
+          fi
 
       - name: Meson build and tests
         run: |

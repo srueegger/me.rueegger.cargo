@@ -14,7 +14,7 @@ use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib, prelude::*, subclass::prelude::*, CompositeTemplate};
 
 use crate::config::APP_ID;
-use crate::connection::ConnectionHandle;
+use cargo_core::connection::ConnectionHandle;
 use crate::file_item::FileItem;
 
 /// Panel operating mode.

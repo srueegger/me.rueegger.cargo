@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs the protocol integration tests (src/protocol/tests.rs) against real
+# Runs the protocol integration tests (core/src/protocol/tests.rs) against real
 # servers inside the Multipass VM: vsftpd for FTP and FTPS (explicit TLS,
 # self-signed snakeoil certificate) and OpenSSH for SFTP. A throwaway local
 # user 'cargotest' is created on first run; nothing leaves the VM.
@@ -69,10 +69,8 @@ CONF
     fi
 
     cd '$VM_REPO'
-    APP_ID=me.rueegger.cargo GETTEXT_PACKAGE=cargo-app \\
-        LOCALEDIR=/usr/local/share/locale PKGDATADIR=/usr/local/share/cargo-app \\
-        CARGO_TARGET_DIR=~/build/target \\
+    CARGO_TARGET_DIR=~/build/target \\
         CARGO_IT_HOST=127.0.0.1 CARGO_IT_USER=cargotest CARGO_IT_PASS=cargotest \\
         CARGO_IT_KEY=\$HOME/cargo-it-key \\
-        cargo test --locked -- --ignored --test-threads=1 $FILTER
+        cargo test -p cargo-core --locked -- --ignored --test-threads=1 $FILTER
 "

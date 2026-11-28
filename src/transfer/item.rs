@@ -10,7 +10,7 @@ use gettextrs::gettext;
 use gtk::{glib, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
 
-use crate::utils::format_size;
+use cargo_core::format::format_size;
 
 /// Transfer direction constants.
 pub const DIRECTION_UPLOAD: u32 = 0;

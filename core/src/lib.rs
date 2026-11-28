@@ -1,0 +1,26 @@
+// Cargo - A dual-pane file transfer application for GNOME
+// Copyright (C) 2026 Samuel Rüegger
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+
+//! Toolkit-independent core of Cargo.
+//!
+//! Everything in this crate works without GTK or GLib, so it can be shared
+//! between the GNOME app and other frontends:
+//!
+//! - [`protocol`]: FTP, FTPS and SFTP behind the [`protocol::Protocol`] trait
+//! - [`connection`]: [`connection::ConnectionHandle`], which runs protocol
+//!   operations on a shared tokio runtime and hands results back through
+//!   executor-agnostic channels
+//! - [`sites`]: saved site profiles (`sites.json`)
+//! - [`transfer`]: decisions for transfers whose destination already exists
+//! - [`format`]: human-readable sizes
+
+pub mod connection;
+pub mod format;
+pub mod protocol;
+pub mod sites;
+pub mod transfer;

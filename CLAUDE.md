@@ -19,6 +19,16 @@ the ones that matter before running anything.
 - App ID: `me.rueegger.cargo`, binary `cargo-app`
 - GitHub: `srueegger/me.rueegger.cargo`
 
+## Code Layout
+- Cargo workspace: `cargo-core` in `core/` (protocols, `ConnectionHandle`,
+  site profiles, conflict decisions, `format_size`) and the GNOME app
+  `cargo-app` in `src/`
+- `cargo-core` must stay free of GTK, GLib, libsecret and gettext: it is the
+  base for a possible native macOS frontend. CI and `scripts/vm-test.sh`
+  check this with `cargo tree`.
+- Still GTK-bound in the app: transfer queue (`src/transfer/queue.rs`),
+  keyring, all UI
+
 ## Build System
 - Meson + Cargo, Flatpak runtime GNOME 51 (GTK 4.24, libadwaita 1.10)
 - Minimums in `meson.build` and the crate features (`v4_24`, `v1_10`) move
@@ -41,11 +51,11 @@ the ones that matter before running anything.
 - Release branches are named `release-X.Y`, tags `vX.Y`
 
 ## Testing
-- `scripts/vm-test.sh`: cargo test, meson tests (desktop file, schema,
-  metainfo), appstream validation
+- `scripts/vm-test.sh`: cargo test for the workspace, core dependency check,
+  meson tests (desktop file, schema, metainfo), appstream validation
 - `scripts/vm-protocol-test.sh`: FTP, FTPS and SFTP (password + key file)
-  integration tests in `src/protocol/tests.rs` against vsftpd and OpenSSH in
-  the VM. Run after every change to `src/protocol/` or to suppaftp, russh,
+  integration tests in `core/src/protocol/tests.rs` against vsftpd and OpenSSH in
+  the VM. Run after every change to `core/src/protocol/` or to suppaftp, russh,
   russh-sftp.
 - FTPS verifies server certificates against the system store
   (`rustls-native-certs`); the test setup trusts a throwaway CA inside the VM

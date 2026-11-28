@@ -6,9 +6,8 @@
 // the Free Software Foundation; either version 2 of the License, or
 // (at your option) any later version.
 
-use std::cell::RefCell;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex as TokioMutex;
@@ -21,22 +20,22 @@ fn tokio_runtime() -> &'static Runtime {
     RT.get_or_init(|| Runtime::new().expect("Failed to create tokio runtime"))
 }
 
-/// Bridges the async protocol layer (tokio) with the GTK main loop.
+/// Bridges the async protocol layer (tokio) with a frontend's main loop.
 ///
 /// All protocol operations are dispatched to the tokio runtime via `handle.spawn()`
 /// and results are returned via `async_channel`, which is executor-agnostic and
-/// works inside `glib::spawn_future_local()`.
+/// works inside `glib::spawn_future_local()` or any other executor.
 ///
-/// This type is NOT Send/Sync (contains RefCell). Hold it as `Rc<ConnectionHandle>`.
+/// The handle is `Send + Sync`; the GTK app holds it as `Rc<ConnectionHandle>`.
 pub struct ConnectionHandle {
     protocol: Arc<TokioMutex<Box<dyn Protocol>>>,
     rt_handle: tokio::runtime::Handle,
     host_label: String,
-    current_dir: RefCell<String>,
+    current_dir: Mutex<String>,
 }
 
 impl ConnectionHandle {
-    /// Connect to a remote server. Call from within `glib::spawn_future_local`.
+    /// Connect to a remote server. Await it from the frontend's executor.
     pub async fn connect(config: ConnectionConfig) -> Result<Self, ProtocolError> {
         let rt = tokio_runtime();
         let handle = rt.handle().clone();
@@ -78,11 +77,11 @@ impl ConnectionHandle {
             protocol: proto_arc,
             rt_handle: handle,
             host_label,
-            current_dir: RefCell::new(initial_dir),
+            current_dir: Mutex::new(initial_dir),
         })
     }
 
-    /// List a remote directory. Call from within `glib::spawn_future_local`.
+    /// List a remote directory.
     pub async fn list_dir(&self, path: &str) -> Result<Vec<RemoteEntry>, ProtocolError> {
         let (tx, rx) = async_channel::bounded(1);
         let proto = self.protocol.clone();
@@ -283,10 +282,10 @@ impl ConnectionHandle {
     }
 
     pub fn current_dir(&self) -> String {
-        self.current_dir.borrow().clone()
+        self.current_dir.lock().unwrap().clone()
     }
 
     pub fn set_current_dir(&self, dir: String) {
-        *self.current_dir.borrow_mut() = dir;
+        *self.current_dir.lock().unwrap() = dir;
     }
 }

@@ -5,7 +5,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 
 use crate::keyring;
-use crate::site_manager::{AuthMethodType, SiteStore};
+use cargo_core::sites::{AuthMethodType, SiteStore};
 
 use super::CargoWindow;
 
@@ -101,9 +101,9 @@ impl CargoWindow {
 
         for site in &store.sites {
             let icon_name = match site.protocol {
-                crate::site_manager::SerializableProtocol::Ftp => "cargo-ftp-symbolic",
-                crate::site_manager::SerializableProtocol::Ftps => "cargo-ftps-symbolic",
-                crate::site_manager::SerializableProtocol::Sftp => "cargo-sftp-symbolic",
+                cargo_core::sites::SerializableProtocol::Ftp => "cargo-ftp-symbolic",
+                cargo_core::sites::SerializableProtocol::Ftps => "cargo-ftps-symbolic",
+                cargo_core::sites::SerializableProtocol::Sftp => "cargo-sftp-symbolic",
             };
             let item = adw::SidebarItem::builder()
                 .title(site.name.as_str())

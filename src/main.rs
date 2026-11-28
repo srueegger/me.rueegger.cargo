@@ -8,15 +8,11 @@
 
 mod application;
 mod config;
-mod connection;
 mod dialogs;
 mod file_item;
 mod file_panel;
 mod keyring;
-mod protocol;
-mod site_manager;
 mod transfer;
-mod utils;
 mod window;
 
 use gettextrs::LocaleCategory;

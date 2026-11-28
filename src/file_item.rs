@@ -9,7 +9,7 @@
 use gtk::{glib, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
 
-use crate::utils::format_size;
+use cargo_core::format::format_size;
 
 mod imp {
     use super::*;

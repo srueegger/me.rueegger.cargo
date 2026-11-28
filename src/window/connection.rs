@@ -5,9 +5,9 @@ use libadwaita as adw;
 
 use gettextrs::gettext;
 
-use crate::connection::ConnectionHandle;
+use cargo_core::connection::ConnectionHandle;
 use crate::file_panel::PanelMode;
-use crate::site_manager::SiteProfile;
+use cargo_core::sites::SiteProfile;
 
 use super::CargoWindow;
 

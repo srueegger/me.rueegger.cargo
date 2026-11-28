@@ -88,18 +88,19 @@ for po in ("po/en.po", "po/de.po"):
         f"Project-Id-Version: cargo-app {version}",
     )
 
-# Keep the package entry in Cargo.lock in step, so 'cargo test --locked'
-# in CI does not fail on a stale lock file.
+# Keep the workspace packages in Cargo.lock in step, so 'cargo test --locked'
+# in CI does not fail on a stale lock file. Both share the workspace version.
 lock = read("Cargo.lock")
-new_lock, count = re.subn(
-    rf'(\[\[package\]\]\nname = "cargo-app"\nversion = ")({VERSION_RE})(")',
-    rf"\g<1>{cargo_version}\g<3>",
-    lock,
-    count=1,
-)
-if count != 1:
-    sys.exit("Error: cargo-app package not found in Cargo.lock")
-write("Cargo.lock", new_lock)
+for package in ("cargo-app", "cargo-core"):
+    lock, count = re.subn(
+        rf'(\[\[package\]\]\nname = "{package}"\nversion = ")({VERSION_RE})(")',
+        rf"\g<1>{cargo_version}\g<3>",
+        lock,
+        count=1,
+    )
+    if count != 1:
+        sys.exit(f"Error: {package} package not found in Cargo.lock")
+write("Cargo.lock", lock)
 
 # metainfo.xml.in - prepend a new release; never touch older entries
 path = "data/me.rueegger.cargo.metainfo.xml.in"
