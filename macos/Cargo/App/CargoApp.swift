@@ -25,15 +25,14 @@ struct CargoApp: App {
 
 struct MainView: View {
     @Bindable var model: AppModel
+    @AppStorage("showSidebar") private var showSidebar = true
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: sidebarVisibility) {
             SidebarView(model: model)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 220)
         } detail: {
-            if model.isConnecting {
-                ProgressView("Connecting…")
-            }
+            BrowserView(model: model)
         }
         .sheet(item: $model.siteManager) { request in
             SiteManagerView(model: model, request: request)
@@ -52,5 +51,12 @@ struct MainView: View {
         ) {
             Button("OK") {}
         }
+    }
+
+    private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { showSidebar ? .all : .detailOnly },
+            set: { showSidebar = $0 != .detailOnly }
+        )
     }
 }

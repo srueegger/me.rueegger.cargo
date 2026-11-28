@@ -12,6 +12,8 @@ import SwiftUI
 /// actions but carry no shortcuts of their own.
 struct CargoCommands: Commands {
     let model: AppModel
+    @AppStorage("showHiddenFiles") private var showHidden = false
+    @AppStorage("showSidebar") private var showSidebar = true
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
@@ -20,6 +22,21 @@ struct CargoCommands: Commands {
                 model.siteManager = SiteManagerRequest(selectedSiteID: nil)
             }
             .keyboardShortcut("s")
+        }
+        CommandGroup(before: .toolbar) {
+            Button("Refresh") {
+                Task { await model.browser.reload() }
+            }
+            .keyboardShortcut("r")
+            Toggle("Show Hidden Files", isOn: $showHidden)
+                .keyboardShortcut(".", modifiers: [.command, .shift])
+            Divider()
+        }
+        CommandGroup(replacing: .sidebar) {
+            Button("Toggle Sidebar") {
+                showSidebar.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .control])
         }
     }
 }
