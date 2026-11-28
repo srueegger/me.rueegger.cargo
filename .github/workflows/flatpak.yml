@@ -131,13 +131,24 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          # gh gets its token through GH_TOKEN below
+          persist-credentials: false
 
-      - name: Select newest Xcode
+      - name: Select newest stable Xcode
         run: |
-          xcode="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1)"
-          if [ -n "$xcode" ]; then
-            sudo xcode-select -s "$xcode"
+          # Betas and release candidates (Xcode_26.2_beta_3.app,
+          # Xcode_26.1_Release_Candidate.app, Xcode_26.1_RC.app) are skipped
+          xcode="$(ls -d /Applications/Xcode_*.app 2>/dev/null \
+            | grep -viE 'beta|release_candidate|(^|[^a-z])rc([^a-z]|$)' \
+            | sort -V | tail -n 1)"
+          if [ -z "$xcode" ]; then
+            echo "::error::No stable Xcode found in /Applications:" >&2
+            ls -d /Applications/Xcode*.app >&2 || true
+            exit 1
           fi
+          echo "Using $xcode"
+          sudo xcode-select -s "$xcode"
           xcodebuild -version
 
       - name: Set up toolchain
@@ -170,9 +181,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          # Notes: the newest <release> of the metainfo
+          # Notes: the newest <release> of the metainfo, then the Mac app
           python3 - > release-notes.md <<'PYEOF'
           import xml.etree.ElementTree as ET
           release = ET.parse("data/me.rueegger.cargo.metainfo.xml.in").find(".//releases/release")
@@ -183,6 +195,10 @@ jobs:
                   for li in el:
                       print("- " + "".join(li.itertext()).strip())
                   print()
+          print("## macOS Alpha\n")
+          print("This release includes a first alpha of the native macOS app "
+                "(Apple Silicon, macOS 15 or later). It is unsigned (ad-hoc "
+                "signature, not notarized): see the README for how to open it."
           PYEOF
           gh release view "$TAG" \
             || gh release create "$TAG" --draft --title "Cargo ${TAG#v}" --notes-file release-notes.md
