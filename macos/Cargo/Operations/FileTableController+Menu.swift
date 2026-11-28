@@ -37,7 +37,8 @@ extension FileTableController {
             delete.isEnabled = hasOperations
             let permissions = menu.addItem(withTitle: String(localized: "Permissions"), action: #selector(changePermissions), keyEquivalent: "")
             permissions.target = self
-            permissions.isEnabled = hasOperations
+            // Exactly one entry, as on Linux: special bits are per entry
+            permissions.isEnabled = selection.count == 1 && hasOperations
             menu.addItem(.separator())
         }
         let folder = menu.addItem(withTitle: String(localized: "New Folder"), action: #selector(newFolder), keyEquivalent: "")
@@ -87,20 +88,17 @@ extension FileTableController {
     }
 
     @objc private func changePermissions() {
-        let entries = selectedRows
-        guard let first = entries.first else { return }
+        guard selectedRows.count == 1, let entry = selectedRows.first else { return }
         let model = model
         let window = view.window
-        // Several entries start from the first one's permissions
-        let name = entries.count == 1 ? first.name : String(localized: "\(entries.count) items")
         Task {
             guard let result = await OperationDialogs.permissions(
-                name: name,
-                current: first.permissions ?? "",
-                isDir: entries.contains(where: \.isDir),
+                name: entry.name,
+                current: entry.permissions ?? "",
+                isDir: entry.isDir,
                 in: window
             ) else { return }
-            await model.setPermissions(entries, mode: result.mode, recursive: result.recursive)
+            await model.setPermissions([entry], mode: result.mode, recursive: result.recursive)
         }
     }
 }

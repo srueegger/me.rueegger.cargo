@@ -1231,6 +1231,16 @@
         }
       }
     },
+    "Space": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leertaste"
+          }
+        }
+      }
+    },
     "Synchronized Browsing": {
       "localizations": {
         "de": {

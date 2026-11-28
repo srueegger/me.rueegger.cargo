@@ -29,7 +29,7 @@ struct ShortcutsWindow: View {
             ("Toggle Hidden Files", "⇧⌘."),
             ("Toggle Sidebar", "⌃⌘S"),
             ("Go to parent directory", "⌘↑"),
-            ("Quick Look", "Space"),
+            ("Quick Look", String(localized: "Space")),
         ]),
         Group(title: "Transfer", items: [
             ("Upload Selected Files", "⌘U"),

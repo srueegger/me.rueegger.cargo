@@ -88,9 +88,13 @@ enum OperationDialogs {
             alert.messageText = String(localized: "Delete \(names.count) items?")
         }
         alert.informativeText = String(localized: "This cannot be undone.")
+        // Cancel is the default (Return, as on Linux) and Escape; Delete has
+        // no key equivalent, so Return never deletes
         let delete = alert.addButton(withTitle: String(localized: "Delete"))
         delete.hasDestructiveAction = true
-        alert.addButton(withTitle: String(localized: "Cancel"))
+        let cancel = alert.addButton(withTitle: String(localized: "Cancel"))
+        delete.keyEquivalent = ""
+        cancel.keyEquivalent = "\r"
         return await run(alert, in: window) == .alertFirstButtonReturn
     }
 
