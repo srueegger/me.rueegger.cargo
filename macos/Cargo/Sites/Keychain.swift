@@ -7,7 +7,20 @@
 // (at your option) any later version.
 
 import Foundation
+import OSLog
 import Security
+
+/// A keychain read: the password, none stored, or the read failed (access
+/// denied, keychain locked, ...).
+enum KeychainLookup: Equatable {
+    case found(String)
+    case missing
+    case failed(OSStatus)
+
+    var password: String? {
+        if case .found(let password) = self { password } else { nil }
+    }
+}
 
 /// Site passwords in the login keychain: one generic password per site,
 /// the account being the site id. Passwords never go into `sites.json`.
@@ -22,17 +35,36 @@ enum Keychain {
         }
     }
 
+    private static let log = Logger(subsystem: "me.rueegger.cargo", category: "keychain")
+
     /// The stored password, or `nil` if there is none or access is denied.
     static func password(for siteID: String, service: String = defaultService) -> String? {
+        lookup(siteID, service: service).password
+    }
+
+    /// The stored password, telling a missing item from a failed read.
+    /// Failures are logged (never the password).
+    static func lookup(_ siteID: String, service: String = defaultService) -> KeychainLookup {
         var query = baseQuery(siteID, service)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data
-        else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let data = result as? Data, let password = String(data: data, encoding: .utf8) else {
+                log.error("Keychain item for site \(siteID, privacy: .public) is not UTF-8 text")
+                return .failed(errSecDecode)
+            }
+            return .found(password)
+        case errSecItemNotFound:
+            return .missing
+        default:
+            let message = Failure(status: status).errorDescription ?? ""
+            log.error("Keychain read for site \(siteID, privacy: .public) failed: \(status) \(message, privacy: .public)")
+            return .failed(status)
+        }
     }
 
     /// Store or replace the password for a site.

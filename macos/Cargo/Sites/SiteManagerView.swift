@@ -20,6 +20,9 @@ struct SiteManagerView: View {
     /// Edited copy of the selected site.
     @State private var draft: FfiSite?
     @State private var password = ""
+    /// What `password` was loaded from, so leaving the site writes only a
+    /// real change.
+    @State private var passwordState = SitePasswordState()
     @State private var savePassword = true
     /// Remembered while switching the authentication method.
     @State private var keyFilePath = ""
@@ -132,7 +135,7 @@ struct SiteManagerView: View {
 
     private func load(_ id: String?) {
         draft = id.flatMap { sites.site(id: $0) }
-        password = id.flatMap { sites.password(for: $0) } ?? ""
+        password = passwordState.load(id.map { sites.lookupPassword(for: $0) } ?? .missing)
         savePassword = true
         if case .keyFile(let path) = draft?.auth {
             keyFilePath = path
@@ -150,8 +153,14 @@ struct SiteManagerView: View {
         } else {
             nil
         }
-        guard wanted != sites.password(for: id) else { return }
-        perform { try sites.setPassword(wanted, for: id) }
+        guard let update = passwordState.update(wanted: wanted) else { return }
+        perform {
+            switch update {
+            case .store(let password): try sites.setPassword(password, for: id)
+            case .remove: try sites.setPassword(nil, for: id)
+            }
+            passwordState.didWrite(update)
+        }
     }
 
     private func addSite() {
