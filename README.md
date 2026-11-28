@@ -68,6 +68,15 @@ FTP/FTPS/SFTP core with the GNOME app. It is an alpha and not notarized.
 xattr -dr com.apple.quarantine /Applications/Cargo.app
 ```
 
+Good to know:
+
+- After every update macOS asks again for access to the passwords saved in
+  the keychain, because the app has only an ad-hoc signature.
+- The first connection to a server on the local network asks for the
+  **Local Network** permission. Allow it, otherwise connections fail with
+  "No route to host" (it can be changed later under **System Settings →
+  Privacy & Security → Local Network**).
+
 To build it yourself, run `scripts/mac-setup.sh` once (Rust, xcodegen), then
 `scripts/mac-build.sh`. The ZIP ends up in `dist/`.
 

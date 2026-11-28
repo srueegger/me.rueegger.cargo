@@ -28,9 +28,11 @@ the ones that matter before running anything.
 - Cargo workspace: `cargo-core` in `core/` (protocols, `ConnectionHandle`,
   site profiles, transfer queue, folder expansion, local listing, conflict
   decisions, `format_size`) and the GNOME app `cargo-app` in `src/`
-- `cargo-core` must stay free of GTK, GLib, libsecret and gettext: it is the
-  base for a possible native macOS frontend. CI and `scripts/vm-test.sh`
-  check this with `cargo tree`.
+- `cargo-core` must stay free of GTK, GLib, libsecret and gettext: it is
+  also the base of the native macOS frontend in `macos/` (via `ffi/`). It
+  must equally stay free of UniFFI and Apple frameworks; those belong in
+  `ffi/` and `macos/`. CI and `scripts/vm-test.sh` check the GNOME part
+  with `cargo tree`.
 - Still GTK-bound in the app: keyring and all UI. `src/transfer/queue.rs`
   only mirrors the core queue's events into GTK.
 - `ffi/` (`cargo-ffi`, UniFFI) wraps the core for the SwiftUI app in `macos/`

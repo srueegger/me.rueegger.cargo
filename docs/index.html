@@ -296,6 +296,16 @@
 
         .install-steps li:last-child { margin-bottom: 0; }
 
+        .install-notes {
+            margin-top: 1.5rem;
+            padding-top: 1.25rem;
+            border-top: 1px solid var(--border);
+            color: var(--muted);
+            font-size: 0.95rem;
+        }
+
+        .install-notes p + p { margin-top: 0.5rem; }
+
         .install-steps li::before {
             content: counter(step);
             position: absolute;
@@ -555,6 +565,10 @@
                     </div>
                 </li>
             </ol>
+            <div class="install-notes">
+                <p data-i18n="macNoteKeychain"></p>
+                <p data-i18n="macNoteNetwork"></p>
+            </div>
         </div>
     </section>
 
@@ -602,6 +616,8 @@
                 macDownload: 'Zu den Releases',
                 macStep2: 'Beim ersten Start meldet macOS eine Sperre. Öffne die Systemeinstellungen, dann „Datenschutz & Sicherheit“, und klicke bei der Meldung zu Cargo auf „Trotzdem öffnen“.',
                 macStep3: 'Alternativ entfernst du die Quarantäne-Markierung im Terminal',
+                macNoteKeychain: 'Nach jedem Update fragt macOS erneut, ob Cargo auf die gespeicherten Passwörter im Schlüsselbund zugreifen darf, weil die App nur ad hoc signiert ist.',
+                macNoteNetwork: 'Bei der ersten Verbindung zu einem Server im lokalen Netzwerk fragt macOS nach der Berechtigung „Lokales Netzwerk“. Erlaube sie, sonst schlagen die Verbindungen mit „No route to host“ fehl.',
                 step1: 'Repository hinzufügen',
                 step2: 'Cargo installieren',
                 step3: 'Starten',
@@ -640,6 +656,8 @@
                 macDownload: 'Go to the releases',
                 macStep2: 'On first launch macOS blocks the app. Open System Settings, then Privacy & Security, and click “Open Anyway” next to the message about Cargo.',
                 macStep3: 'Alternatively, remove the quarantine flag in the Terminal',
+                macNoteKeychain: 'After every update, macOS asks again whether Cargo may use the passwords saved in the keychain, because the app is only ad-hoc signed.',
+                macNoteNetwork: 'The first connection to a server on the local network asks for the Local Network permission. Allow it, or connections fail with “No route to host”.',
                 step1: 'Add the repository',
                 step2: 'Install Cargo',
                 step3: 'Launch',
