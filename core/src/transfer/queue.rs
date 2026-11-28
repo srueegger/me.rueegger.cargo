@@ -107,9 +107,26 @@ impl TransferQueue {
 
     /// Append `requests` and start working if idle.
     pub fn enqueue(self: &Arc<Self>, requests: Vec<TransferRequest>) -> Vec<TransferId> {
+        self.enqueue_at(requests, false)
+    }
+
+    /// Like `enqueue`, but the new items go before the first waiting
+    /// (`Queued`) item, in the given order. Items already running or finished
+    /// keep their place; without waiting items this equals `enqueue`.
+    pub fn enqueue_front(self: &Arc<Self>, requests: Vec<TransferRequest>) -> Vec<TransferId> {
+        self.enqueue_at(requests, true)
+    }
+
+    fn enqueue_at(self: &Arc<Self>, requests: Vec<TransferRequest>, front: bool) -> Vec<TransferId> {
         let mut ids = Vec::with_capacity(requests.len());
         let start = {
             let mut state = self.state.lock().unwrap();
+            let mut at = if front {
+                state.items.iter().position(|i| i.status == Status::Queued)
+            } else {
+                None
+            }
+            .unwrap_or(state.items.len());
             for request in requests {
                 let info = TransferInfo {
                     id: TransferId(NEXT_ID.fetch_add(1, Ordering::SeqCst)),
@@ -117,7 +134,8 @@ impl TransferQueue {
                     status: Status::Queued,
                 };
                 ids.push(info.id);
-                state.items.push(info.clone());
+                state.items.insert(at, info.clone());
+                at += 1;
                 self.observer.item_added(info);
             }
             let start = !state.running && !ids.is_empty();
@@ -499,6 +517,26 @@ mod tests {
         assert_eq!(summary.uploads_completed, 3);
         assert_eq!(f.observer.active_order(), ids);
         assert!(f.drained.recv_timeout(Duration::from_millis(300)).is_err(), "drained twice");
+    }
+
+    #[test]
+    fn enqueue_front_runs_before_waiting_items() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"o", 1);
+        let f = fixture(server, vec![answer(ConflictAction::Overwrite, false)], Some(gate.clone()));
+        let first = f.queue.enqueue(vec![f.upload("a.txt", b"n")]);
+        for _ in 0..200 {
+            if f.resolver.calls.load(Ordering::SeqCst) == 1 { break; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(f.queue.is_running());
+        let waiting = f.queue.enqueue(vec![f.upload("b.txt", b"n"), f.upload("c.txt", b"n")]);
+        let front = f.queue.enqueue_front(vec![f.upload("f.txt", b"n")]);
+        gate.notify_one();
+        let summary = f.wait_drained();
+        assert_eq!(summary.uploads_completed, 4);
+        let expected: Vec<_> = first.into_iter().chain(front).chain(waiting).collect();
+        assert_eq!(f.observer.active_order(), expected);
     }
 
     #[test]
