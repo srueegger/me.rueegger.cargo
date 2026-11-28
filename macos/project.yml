@@ -17,6 +17,13 @@ targets:
       - name: Build Rust core
         script: ../scripts/mac-build-core.sh $CONFIGURATION
         basedOnDependencyAnalysis: false
+        # Declared so a fresh checkout (no Generated/ yet) knows this step
+        # produces the bindings the Swift sources need
+        outputFiles:
+          - $(SRCROOT)/Generated/cargo_ffi.swift
+          - $(SRCROOT)/Generated/cargo_ffiFFI.h
+          - $(SRCROOT)/Generated/module.modulemap
+          - $(SRCROOT)/Generated/libcargo_ffi.a
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: me.rueegger.cargo
