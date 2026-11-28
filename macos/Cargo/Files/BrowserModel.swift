@@ -63,6 +63,9 @@ final class BrowserModel {
         remote.onDrop = { [weak self] drag in
             self?.drop(drag, on: .remote) ?? false
         }
+        remote.onFileDrop = { [weak self] urls in
+            self?.upload(urls) ?? false
+        }
         remote.onConnectionError = { [weak self, weak remote] message in
             // A list from an earlier connection no longer counts
             guard let self, let remote, self.remote === remote else { return }
@@ -119,6 +122,32 @@ final class BrowserModel {
             remoteDir: upload ? remote.path : drag.path,
             selection: drag.selection
         ))
+        return true
+    }
+
+    /// Files dropped from the Finder go into the remote folder: one transfer
+    /// per parent folder, in the order the folders first appear.
+    func upload(_ urls: [URL]) -> Bool {
+        guard let remote, canTransfer, !urls.isEmpty else { return false }
+        var groups: [(dir: String, selection: [FfiSelection])] = []
+        for url in urls {
+            let dir = url.deletingLastPathComponent().path
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            let item = FfiSelection(name: url.lastPathComponent, isDir: isDir)
+            if let index = groups.firstIndex(where: { $0.dir == dir }) {
+                groups[index].selection.append(item)
+            } else {
+                groups.append((dir, [item]))
+            }
+        }
+        for group in groups {
+            onTransfer?(TransferSelection(
+                direction: .upload,
+                localDir: group.dir,
+                remoteDir: remote.path,
+                selection: group.selection
+            ))
+        }
         return true
     }
 

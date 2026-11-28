@@ -160,6 +160,44 @@ final class AppModel {
         _ = transfers.enqueue(requests, for: connection)
     }
 
+    /// A remote entry dragged into the Finder: download it to a free name
+    /// next to `url` (no conflict question), at the front of the queue, and
+    /// return once all its files are done. Throws the first failure.
+    func writePromise(_ entry: FfiSelection, remoteDir: String, to url: URL, on connection: FfiConnection) async throws {
+        guard connection === self.connection else {
+            throw TransferFailure(message: String(localized: "Not connected to a server"))
+        }
+        let destination = uniqueDestination(for: url)
+        let remotePath = joinRemote(dir: remoteDir, name: entry.name)
+        let requests: [FfiTransferRequest]
+        if entry.isDir {
+            // The folder's contents go into the free name
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            let children = try await connection.listDir(path: remotePath)
+            requests = await connection.expand(
+                selection: children.map { FfiSelection(name: $0.name, isDir: $0.isDir) },
+                localDir: destination.path,
+                remoteDir: remotePath,
+                direction: .download
+            )
+        } else {
+            requests = [FfiTransferRequest(
+                filename: entry.name,
+                localPath: destination.path,
+                remotePath: remotePath,
+                direction: .download
+            )]
+        }
+        switch await transfers.enqueueFrontAndWait(requests, for: connection) {
+        case .completed:
+            return
+        case .failed(let message):
+            throw TransferFailure(message: message)
+        case .notQueued:
+            throw TransferFailure(message: String(localized: "Not connected to a server"))
+        }
+    }
+
     /// Reload the list a finished transfer wrote into.
     private func reloadAfterTransfer(_ direction: FfiDirection) {
         let list = direction == .upload ? browser.remote : browser.local
@@ -173,6 +211,10 @@ final class AppModel {
     private func showFiles(of site: FfiSite, on connection: FfiConnection) {
         let remoteDir = site.remoteDir.flatMap { $0.isEmpty ? nil : $0 } ?? connection.currentDir()
         let remote = FileListModel(side: .remote, source: RemoteSource(connection: connection), path: remoteDir)
+        remote.onPromise = { [weak self] entry, dir, url in
+            guard let self else { throw CancellationError() }
+            try await self.writePromise(entry, remoteDir: dir, to: url, on: connection)
+        }
         browser.attach(remote, connection: connection)
         Task { await remote.reload() }
         if let localDir = site.localDir, !localDir.isEmpty, BrowserModel.isDirectory(localDir) {

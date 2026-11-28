@@ -12,6 +12,14 @@ import Observation
 /// Where a file list reads its directories from.
 protocol DirectorySource: Sendable {
     func list(_ path: String, showHidden: Bool) async throws -> [FfiEntry]
+    /// The file at `path` as a local file Quick Look can show.
+    func previewURL(for path: String) async throws -> URL
+}
+
+extension DirectorySource {
+    func previewURL(for path: String) async throws -> URL {
+        URL(fileURLWithPath: path)
+    }
 }
 
 /// The Mac's own file system, read off the main thread.
@@ -28,6 +36,13 @@ struct RemoteSource: DirectorySource {
 
     func list(_ path: String, showHidden: Bool) async throws -> [FfiEntry] {
         try await connection.listDir(path: path)
+    }
+
+    /// Downloaded into the preview cache (not via the queue).
+    func previewURL(for path: String) async throws -> URL {
+        let url = try PreviewCache.newLocation(named: (path as NSString).lastPathComponent)
+        try await connection.download(remote: path, local: url.path)
+        return url
     }
 }
 
@@ -71,12 +86,18 @@ final class FileListModel {
     @ObservationIgnored var onActivateFile: ((FfiEntry) -> Void)?
     /// Entries of the other list were dropped here; true if accepted.
     @ObservationIgnored var onDrop: ((EntryDrag) -> Bool)?
+    /// Files from the Finder were dropped here; true if accepted.
+    @ObservationIgnored var onFileDrop: (([URL]) -> Bool)?
+    /// Writes a row dragged into the Finder (entry, its folder, destination).
+    @ObservationIgnored var onPromise: (@MainActor @Sendable (FfiSelection, String, URL) async throws -> Void)?
     /// The user entered a folder or went up (not for `navigate(to:)`).
     @ObservationIgnored var onNavigate: ((NavigationEvent) -> Void)?
 
     @ObservationIgnored private let source: any DirectorySource
     /// Bumped on every load; only the newest result is shown.
     @ObservationIgnored private var generation = 0
+    /// Downloaded previews by path, size and date.
+    @ObservationIgnored private var previews: [String: URL] = [:]
 
     init(side: Side, source: any DirectorySource, path: String) {
         self.side = side
@@ -135,6 +156,43 @@ final class FileListModel {
                 onConnectionError?(message)
             }
         }
+    }
+
+    /// `entries` of this folder as local files for Quick Look. Remote files
+    /// are downloaded first (once per version), with "Loading…" in the
+    /// status line; remote folders are left out.
+    func previewURLs(for entries: [FfiEntry]) async -> [URL] {
+        let dir = path
+        guard side == .remote else {
+            return entries.map { URL(fileURLWithPath: Self.child($0.name, of: dir)) }
+        }
+        let files = entries.filter { !$0.isDir }
+        let keys = files.map { "\(Self.child($0.name, of: dir))\u{0}\($0.size)\u{0}\($0.modified ?? 0)" }
+        let loading = String(localized: "Loading…")
+        let previous = status
+        if keys.contains(where: { previews[$0] == nil }) {
+            status = loading
+        }
+        var urls: [URL] = []
+        var failure: String?
+        for (file, key) in zip(files, keys) {
+            if let cached = previews[key] {
+                urls.append(cached)
+                continue
+            }
+            do {
+                let url = try await source.previewURL(for: Self.child(file.name, of: dir))
+                previews[key] = url
+                urls.append(url)
+            } catch {
+                failure = AppModel.message(for: error)
+            }
+        }
+        // Only if nothing else (a reload) took the status line meanwhile
+        if status == loading {
+            status = failure.map { String(localized: "Error: \($0)") } ?? previous
+        }
+        return urls
     }
 
     /// Folders first, then by the sort keys in order, then by name.

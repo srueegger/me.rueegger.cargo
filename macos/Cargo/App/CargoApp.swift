@@ -38,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         quitConfirmation.shouldTerminate(needsConfirmation: model.transfers.quitNeedsConfirmation)
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        PreviewCache.removeAll()
+    }
+
     /// Show the completion notification while Cargo is in front, too.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,

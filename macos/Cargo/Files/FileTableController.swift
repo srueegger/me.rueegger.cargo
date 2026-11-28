@@ -11,10 +11,11 @@ import Observation
 import UniformTypeIdentifiers
 
 /// Table with keyboard activation: Return or ⌘↓ opens, ⌘↑ or Backspace goes
-/// up (Backspace as on Linux).
+/// up (Backspace as on Linux), Space toggles Quick Look.
 final class FileTable: NSTableView {
     var onActivate: (() -> Void)?
     var onUp: (() -> Void)?
+    var onQuickLook: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
@@ -23,6 +24,8 @@ final class FileTable: NSTableView {
             onActivate?()
         case (.upArrow?, [.command]), (.delete?, []), (.backspace?, []):
             onUp?()
+        case (nil, []) where event.charactersIgnoringModifiers == " ":
+            onQuickLook?()
         default:
             super.keyDown(with: event)
         }
@@ -31,12 +34,16 @@ final class FileTable: NSTableView {
 
 /// One file list: Name (with icon), Size, Modified, Permissions; sortable,
 /// multiple selection, double-click opens folders or activates files.
-/// Rows drag into the other list to transfer them. Finder drag (Task 8),
-/// the context menu (Task 9) and Space for Quick Look (Task 8) hook in here
-/// later.
+/// Rows drag into the other list to transfer them, and to and from the
+/// Finder; Space shows them in Quick Look (`QuickLook.swift`). The context
+/// menu (Task 9) hooks in here later.
 final class FileTableController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     let model: FileListModel
-    private let tableView = FileTable()
+    let tableView = FileTable()
+    /// Quick Look state (`QuickLook.swift`).
+    var controlsPreview = false
+    var previewGeneration = 0
+    var previewItems: [URL] = []
     private var rows: [FfiEntry] = []
     private var shownPath: String?
     private var icons: [String: NSImage] = [:]
@@ -77,9 +84,10 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
             guard let model = self?.model else { return }
             Task { await model.up() }
         }
-        tableView.registerForDraggedTypes([.cargoEntry])
+        tableView.onQuickLook = { [weak self] in self?.toggleQuickLook() }
+        tableView.registerForDraggedTypes([.cargoEntry, .fileURL])
         tableView.setDraggingSourceOperationMask(.copy, forLocal: true)
-        tableView.setDraggingSourceOperationMask([], forLocal: false)
+        tableView.setDraggingSourceOperationMask(.copy, forLocal: false)
         tableView.sortDescriptors = model.sort.map {
             NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)
         }
@@ -156,6 +164,11 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
         Task { await model.activate(entry) }
     }
 
+    /// Selected rows in table order.
+    var selectedRows: [FfiEntry] {
+        tableView.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+    }
+
     // MARK: NSTableViewDataSource
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -174,22 +187,41 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
 
     // MARK: Drag and drop
 
+    /// Local rows carry their file URL, remote rows a file promise; both
+    /// carry the entry for the other list.
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         guard rows.indices.contains(row) else { return nil }
         let entry = rows[row]
-        return EntryDrag(side: model.side, path: model.path, names: [entry.name], isDir: [entry.isDir])
-            .pasteboardItem()
+        let drag = EntryDrag(side: model.side, path: model.path, names: [entry.name], isDir: [entry.isDir])
+        switch model.side {
+        case .local:
+            let item = drag.pasteboardItem()
+            let url = URL(fileURLWithPath: FileListModel.child(entry.name, of: model.path), isDirectory: entry.isDir)
+            item.setString(url.absoluteString, forType: .fileURL)
+            return item
+        case .remote:
+            guard let write = model.onPromise else { return drag.pasteboardItem() }
+            let selection = FfiSelection(name: entry.name, isDir: entry.isDir)
+            let dir = model.path
+            return RemoteEntryPromise(entry: entry, drag: drag) { url in
+                try await write(selection, dir, url)
+            }
+        }
     }
 
-    /// Entries of the other list drop onto the whole table.
+    /// Entries of the other list and files from the Finder drop onto the
+    /// whole table.
     func tableView(
         _ tableView: NSTableView,
         validateDrop info: any NSDraggingInfo,
         proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
-        guard let drag = EntryDrag.read(from: info.draggingPasteboard), drag.side != model.side else {
-            return []
+        if let drag = EntryDrag.read(from: info.draggingPasteboard) {
+            guard drag.side != model.side else { return [] }
+        } else {
+            guard !Self.fileURLs(in: info.draggingPasteboard).isEmpty,
+                  model.side == .local || model.onFileDrop != nil else { return [] }
         }
         tableView.setDropRow(-1, dropOperation: .on)
         return .copy
@@ -201,8 +233,67 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
         row: Int,
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
-        guard let drag = EntryDrag.read(from: info.draggingPasteboard) else { return false }
-        return model.onDrop?(drag) ?? false
+        if let drag = EntryDrag.read(from: info.draggingPasteboard) {
+            return model.onDrop?(drag) ?? false
+        }
+        let urls = Self.fileURLs(in: info.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        switch model.side {
+        case .remote:
+            return model.onFileDrop?(urls) ?? false
+        case .local:
+            copyIntoFolder(urls)
+            return true
+        }
+    }
+
+    private static func fileURLs(in pasteboard: NSPasteboard) -> [URL] {
+        let objects = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        return (objects as? [URL]) ?? []
+    }
+
+    /// Finder files dropped on the local list: copy them here, asking for
+    /// names that exist.
+    private func copyIntoFolder(_ urls: [URL]) {
+        let model = model
+        let dir = URL(fileURLWithPath: model.path, isDirectory: true)
+        Task {
+            do {
+                try await LocalDrop.copy(urls, into: dir) { [weak self] name in
+                    await self?.askReplace(name) ?? .cancel
+                }
+            } catch {
+                await model.reload()
+                model.status = String(localized: "Error: \(AppModel.message(for: error))")
+                return
+            }
+            await model.reload()
+        }
+    }
+
+    private func askReplace(_ name: String) async -> LocalDrop.Choice {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "File already exists")
+        alert.informativeText = String(
+            localized: "The file '\(name)' already exists at the destination. What would you like to do?"
+        )
+        alert.addButton(withTitle: String(localized: "Replace"))
+        alert.addButton(withTitle: String(localized: "Keep Both"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        let response: NSApplication.ModalResponse
+        if let window = view.window {
+            response = await alert.beginSheetModal(for: window)
+        } else {
+            response = alert.runModal()
+        }
+        switch response {
+        case .alertFirstButtonReturn:
+            return .replace
+        case .alertSecondButtonReturn:
+            return .keepBoth
+        default:
+            return .cancel
+        }
     }
 
     // MARK: NSTableViewDelegate
@@ -212,6 +303,7 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
         if names != model.selectedNames {
             model.selectedNames = names
         }
+        loadPreviewItems()
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

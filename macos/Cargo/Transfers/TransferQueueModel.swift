@@ -68,6 +68,15 @@ struct ConflictRequest: Identifiable {
     fileprivate let reply: CheckedContinuation<FfiConflictAnswer?, Never>
 }
 
+/// How the items of `enqueueFrontAndWait` ended.
+enum QueueOutcome: Equatable, Sendable {
+    case completed
+    /// The first failure's message.
+    case failed(String)
+    /// The connection is no longer the current one; nothing was queued.
+    case notQueued
+}
+
 /// What a core queue reports, tagged with the queue it came from.
 enum QueueEvent: Sendable {
     case added(id: UInt64, request: FfiTransferRequest)
@@ -118,6 +127,8 @@ final class TransferQueueModel {
     @ObservationIgnored private var activities: [Tag: any NSObjectProtocol] = [:]
     @ObservationIgnored private var rowsByID: [UInt64: TransferRow] = [:]
     @ObservationIgnored private var nextTag: Tag = 1
+    /// Callers of `enqueueFrontAndWait` waiting for their items.
+    @ObservationIgnored private var waiters: [Waiter] = []
     @ObservationIgnored private let notifier: @MainActor (FfiSummary) -> Void
 
     init(notifier: @escaping @MainActor (FfiSummary) -> Void = TransferNotifier.post) {
@@ -172,6 +183,21 @@ final class TransferQueueModel {
         return ids
     }
 
+    /// `enqueueFront`, then wait until every new item is finished (a Finder
+    /// drop completes only then). The core reports a final status for every
+    /// item; skipped counts as finished, too. (Not the drained event: one
+    /// of the previous round may still be on its way.)
+    func enqueueFrontAndWait(_ requests: [FfiTransferRequest], for connection: FfiConnection) async -> QueueOutcome {
+        guard !requests.isEmpty else { return .completed }
+        let ids = enqueueFront(requests, for: connection)
+        guard !ids.isEmpty else { return .notQueued }
+        // Registered before suspending: the items' events hop to the main
+        // actor after this, so none is missed
+        return await withCheckedContinuation { reply in
+            waiters.append(Waiter(pending: Set(ids), reply: reply))
+        }
+    }
+
     /// Remove completed, failed and skipped transfers from the list.
     func clearCompleted() {
         _ = current?.core.queue.clearFinished()
@@ -211,6 +237,11 @@ final class TransferQueueModel {
             }
             isRunning = true
         case .status(let id, let status, let error):
+            if status == .failed {
+                finishWaiting(for: id, error: error.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Failed"))
+            } else if status == .completed || status == .skipped {
+                finishWaiting(for: id, error: nil)
+            }
             guard let row = rowsByID[id] else { return }
             if let error {
                 row.error = error
@@ -245,6 +276,19 @@ final class TransferQueueModel {
         }
     }
 
+    private func finishWaiting(for id: UInt64, error: String?) {
+        for index in waiters.indices.reversed() {
+            guard waiters[index].pending.remove(id) != nil else { continue }
+            if waiters[index].firstError == nil {
+                waiters[index].firstError = error
+            }
+            if waiters[index].pending.isEmpty {
+                let waiter = waiters.remove(at: index)
+                waiter.reply.resume(returning: waiter.firstError.map(QueueOutcome.failed) ?? .completed)
+            }
+        }
+    }
+
     private func currentCore(for connection: FfiConnection) -> Core? {
         guard let core = current?.core, core.connection === connection else { return nil }
         return core
@@ -258,6 +302,13 @@ final class TransferQueueModel {
         }
         items.removeAll(where: \.isFinished)
     }
+}
+
+/// Items of one `enqueueFrontAndWait` call (ids are unique across queues).
+private struct Waiter {
+    var pending: Set<UInt64>
+    var firstError: String?
+    let reply: CheckedContinuation<QueueOutcome, Never>
 }
 
 /// Observer and resolver of one core queue. The core calls in on a tokio
