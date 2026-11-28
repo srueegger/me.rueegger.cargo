@@ -92,6 +92,13 @@ final class FileListModel {
     @ObservationIgnored var onPromise: (@MainActor @Sendable (FfiSelection, String, URL) async throws -> Void)?
     /// The user entered a folder or went up (not for `navigate(to:)`).
     @ObservationIgnored var onNavigate: ((NavigationEvent) -> Void)?
+    /// The context menu's Upload or Download: sends the selection to the other list.
+    @ObservationIgnored var onTransferSelected: (() -> Void)?
+    /// Whether `onTransferSelected` can do something now.
+    @ObservationIgnored var canTransferSelected: (() -> Bool)?
+    /// Rename, delete, permissions and new folder of this list; the Mac
+    /// itself for a local list, the connection's server for a remote one.
+    @ObservationIgnored var operations: (any FileOperations)?
 
     @ObservationIgnored private let source: any DirectorySource
     /// Bumped on every load; only the newest result is shown.
@@ -103,6 +110,7 @@ final class FileListModel {
         self.side = side
         self.source = source
         self.path = path
+        self.operations = side == .local ? LocalOperations() : nil
     }
 
     var selectedEntries: [FfiEntry] {

@@ -36,8 +36,8 @@ final class FileTable: NSTableView {
 /// multiple selection, double-click opens folders or activates files.
 /// Rows drag into the other list to transfer them, and to and from the
 /// Finder; Space shows them in Quick Look (`QuickLook.swift`). The context
-/// menu (Task 9) hooks in here later.
-final class FileTableController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+/// menu is in `FileTableController+Menu.swift`.
+final class FileTableController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     let model: FileListModel
     let tableView = FileTable()
     /// Quick Look state (`QuickLook.swift`).
@@ -85,6 +85,9 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
             Task { await model.up() }
         }
         tableView.onQuickLook = { [weak self] in self?.toggleQuickLook() }
+        let menu = NSMenu()
+        menu.delegate = self
+        tableView.menu = menu
         tableView.registerForDraggedTypes([.cargoEntry, .fileURL])
         tableView.setDraggingSourceOperationMask(.copy, forLocal: true)
         tableView.setDraggingSourceOperationMask(.copy, forLocal: false)

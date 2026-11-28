@@ -14,8 +14,20 @@ struct CargoCommands: Commands {
     let model: AppModel
     @AppStorage("showHiddenFiles") private var showHidden = false
     @AppStorage("showSidebar") private var showSidebar = true
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Cargo") {
+                AboutPanel.show()
+            }
+        }
+        CommandGroup(replacing: .help) {
+            Button("Keyboard Shortcuts") {
+                openWindow(id: "shortcuts")
+            }
+            .keyboardShortcut("?", modifiers: .command)
+        }
         CommandGroup(replacing: .newItem) {}
         CommandGroup(replacing: .saveItem) {
             Button("Site Manager") {

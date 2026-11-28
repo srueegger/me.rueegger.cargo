@@ -1,0 +1,66 @@
+// Cargo - A dual-pane file transfer application
+// Copyright (C) 2026 Samuel Rüegger
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+
+import XCTest
+@testable import Cargo
+
+/// File operations of the context menus (`src/window/file_operations.rs`).
+final class OperationsTests: XCTestCase {
+    /// The rules of `parse_permissions` in `src/dialogs/chmod_dialog.rs`.
+    func testParsePermissionsMatchesLinux() {
+        XCTAssertEqual(parsePermissions(""), 0o644)
+        XCTAssertEqual(parsePermissions("755"), 0o755)
+        XCTAssertEqual(parsePermissions("100644"), 0o644)
+        XCTAssertEqual(parsePermissions("4755"), 0o4755)
+        XCTAssertEqual(parsePermissions("rwxr-xr-x"), 0o755)
+        XCTAssertEqual(parsePermissions("-rw-r--r--"), 0o644)
+        XCTAssertEqual(parsePermissions("drwxr-xr-x"), 0o755)
+        XCTAssertEqual(parsePermissions("rwsr-sr-t"), 0o755)
+        XCTAssertEqual(parsePermissions("---------"), 0)
+        XCTAssertEqual(parsePermissions("rwxrwxrwx"), 0o777)
+        XCTAssertEqual(parsePermissions("rwx"), 0o644)
+        XCTAssertEqual(parsePermissions("garbage"), 0o644)
+    }
+
+    func testLocalRenameAndDelete() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cargo-ops-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let ops = LocalOperations()
+        let fm = FileManager.default
+
+        try await ops.makeDirectory(root)
+        try await ops.makeDirectory(root + "/sub")
+        try Data("x".utf8).write(to: URL(fileURLWithPath: root + "/sub/a.txt"))
+
+        try await ops.rename(from: root + "/sub", to: root + "/moved")
+        XCTAssertFalse(fm.fileExists(atPath: root + "/sub"))
+        XCTAssertTrue(fm.fileExists(atPath: root + "/moved/a.txt"))
+
+        try await ops.setPermissions(root + "/moved", mode: 0o700, recursive: true)
+        let mode = try fm.attributesOfItem(atPath: root + "/moved/a.txt")[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o700)
+
+        try await ops.delete(root + "/moved", isDir: true)
+        XCTAssertFalse(fm.fileExists(atPath: root + "/moved"))
+    }
+
+    func testRemoteMkdirRenameDelete() async throws {
+        let connection = testMemoryConnection()
+        let ops = RemoteOperations(connection: connection)
+
+        try await ops.makeDirectory("/srv/docs")
+        try await ops.rename(from: "/srv/docs", to: "/srv/papers")
+        var names = try await connection.listDir(path: "/srv").map(\.name)
+        XCTAssertEqual(names, ["papers"])
+
+        try await ops.delete("/srv/papers", isDir: true)
+        names = try await connection.listDir(path: "/srv").map(\.name)
+        XCTAssertEqual(names, [])
+    }
+}

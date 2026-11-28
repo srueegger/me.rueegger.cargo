@@ -61,6 +61,16 @@
         }
       }
     },
+    "About Cargo": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Über Cargo"
+          }
+        }
+      }
+    },
     "Add a server with the + button": {
       "localizations": {
         "de": {
@@ -287,6 +297,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Verbindung fehlgeschlagen: %@"
+          }
+        }
+      }
+    },
+    "Create": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erstellen"
+          }
+        }
+      }
+    },
+    "Create folder failed: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ordner erstellen fehlgeschlagen: %@"
           }
         }
       }
@@ -571,6 +601,16 @@
         }
       }
     },
+    "Folder created": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ordner erstellt"
+          }
+        }
+      }
+    },
     "General": {
       "localizations": {
         "de": {
@@ -707,6 +747,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Name"
+          }
+        }
+      }
+    },
+    "New Folder": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neuer Ordner"
           }
         }
       }
@@ -917,6 +967,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Wartend"
+          }
+        }
+      }
+    },
+    "Quick Look": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Übersicht"
           }
         }
       }
@@ -1157,6 +1217,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Übersprungen"
+          }
+        }
+      }
+    },
+    "Source Code": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quellcode"
           }
         }
       }

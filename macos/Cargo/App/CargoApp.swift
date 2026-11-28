@@ -21,6 +21,10 @@ struct CargoApp: App {
         .commands {
             CargoCommands(model: delegate.model)
         }
+        Window("Keyboard Shortcuts", id: "shortcuts") {
+            ShortcutsWindow()
+        }
+        .windowResizability(.contentSize)
     }
 }
 

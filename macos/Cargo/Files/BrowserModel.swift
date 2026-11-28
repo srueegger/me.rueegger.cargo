@@ -48,6 +48,8 @@ final class BrowserModel {
         local.onDrop = { [weak self] drag in
             self?.drop(drag, on: .local) ?? false
         }
+        local.onTransferSelected = { [weak self] in self?.upload() }
+        local.canTransferSelected = { [weak self] in self?.canUpload ?? false }
     }
 
     /// Show the remote list of `connection`; its listing errors are
@@ -63,6 +65,8 @@ final class BrowserModel {
         remote.onDrop = { [weak self] drag in
             self?.drop(drag, on: .remote) ?? false
         }
+        remote.onTransferSelected = { [weak self] in self?.download() }
+        remote.canTransferSelected = { [weak self] in self?.canDownload ?? false }
         remote.onFileDrop = { [weak self] urls in
             self?.upload(urls) ?? false
         }

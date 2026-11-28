@@ -211,6 +211,7 @@ final class AppModel {
     private func showFiles(of site: FfiSite, on connection: FfiConnection) {
         let remoteDir = site.remoteDir.flatMap { $0.isEmpty ? nil : $0 } ?? connection.currentDir()
         let remote = FileListModel(side: .remote, source: RemoteSource(connection: connection), path: remoteDir)
+        remote.operations = RemoteOperations(connection: connection)
         remote.onPromise = { [weak self] entry, dir, url in
             guard let self else { throw CancellationError() }
             try await self.writePromise(entry, remoteDir: dir, to: url, on: connection)
