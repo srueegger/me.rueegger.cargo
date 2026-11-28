@@ -28,20 +28,14 @@ struct CargoApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     let model = AppModel()
+    private let quitConfirmation = QuitConfirmation()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.transfers.quitNeedsConfirmation else { return .terminateNow }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(localized: "Quit Cargo while transfers are running?")
-        alert.informativeText = String(localized: "The running transfers will be cancelled.")
-        alert.addButton(withTitle: String(localized: "Quit"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        quitConfirmation.shouldTerminate(needsConfirmation: model.transfers.quitNeedsConfirmation)
     }
 
     /// Show the completion notification while Cargo is in front, too.

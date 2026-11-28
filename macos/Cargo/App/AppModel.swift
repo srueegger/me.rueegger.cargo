@@ -75,7 +75,10 @@ final class AppModel {
             Task { await self?.handleConnectionError(message, from: connection) }
         }
         browser.onTransfer = { [weak self] selection in
-            Task { await self?.transfer(selection) }
+            // The connection belongs to the selection: one switched before
+            // the task runs must not get it
+            guard let self, let connection = self.connection else { return }
+            Task { await self.transfer(selection, on: connection) }
         }
         transfers.onReload = { [weak self] direction in
             self?.reloadAfterTransfer(direction)
@@ -141,11 +144,13 @@ final class AppModel {
         await disconnect()
     }
 
-    /// Expand folders and queue the files (`enqueue_items` on Linux). The
-    /// expansion awaits the server; a connection switched meanwhile queues
-    /// nothing.
-    func transfer(_ selection: TransferSelection) async {
-        guard let connection else { return }
+    /// Expand folders and queue the files (`enqueue_items` on Linux) on the
+    /// connection the selection was made for. If that is no longer the
+    /// current one (switched before or during the expansion), nothing is
+    /// queued.
+    func transfer(_ selection: TransferSelection, on connection: FfiConnection) async {
+        // Expanding creates destination folders: not on a replaced server
+        guard connection === self.connection else { return }
         let requests = await connection.expand(
             selection: selection.selection,
             localDir: selection.localDir,
