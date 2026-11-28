@@ -24,4 +24,16 @@ final class LocalizationTests: XCTestCase {
         }
         XCTAssertEqual(bundle.localizedString(forKey: "Connect", value: nil, table: nil), "Verbinden")
     }
+
+    func testGermanPlurals() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "de", ofType: "lproj"))
+        let bundle = try XCTUnwrap(Bundle(path: path))
+        let de = Locale(identifier: "de")
+        let items = bundle.localizedString(forKey: "%lld items", value: nil, table: nil)
+        XCTAssertEqual(String(format: items, locale: de, 1), "1 Element")
+        XCTAssertEqual(String(format: items, locale: de, 2), "2 Elemente")
+        let del = bundle.localizedString(forKey: "Delete %lld items?", value: nil, table: nil)
+        XCTAssertEqual(String(format: del, locale: de, 1), "1 Element löschen?")
+        XCTAssertEqual(String(format: del, locale: de, 2), "2 Elemente löschen?")
+    }
 }
