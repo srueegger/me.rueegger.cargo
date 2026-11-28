@@ -15,9 +15,11 @@ use crate::protocol::RemoteEntry;
 
 pub mod expand;
 pub mod model;
+pub mod queue;
 
 pub use expand::{expand, join_remote};
 pub use model::*;
+pub use queue::{ConflictResolver, QueueSummary, TransferInfo, TransferObserver, TransferQueue};
 
 /// What to do when a destination file already exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
