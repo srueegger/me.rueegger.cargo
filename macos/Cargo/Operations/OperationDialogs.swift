@@ -88,14 +88,32 @@ enum OperationDialogs {
             alert.messageText = String(localized: "Delete \(names.count) items?")
         }
         alert.informativeText = String(localized: "This cannot be undone.")
-        // Cancel is the default (Return, as on Linux) and Escape; Delete has
-        // no key equivalent, so Return never deletes
         let delete = alert.addButton(withTitle: String(localized: "Delete"))
         delete.hasDestructiveAction = true
         let cancel = alert.addButton(withTitle: String(localized: "Cancel"))
-        delete.keyEquivalent = ""
-        cancel.keyEquivalent = "\r"
+        makeCancelDefault(delete: delete, cancel: cancel, in: alert)
+        // The default button takes Return; Escape is caught here, as it does
+        // not reach a button that is also the default one
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: escapeHandler(cancel: cancel))
+        defer { monitor.map(NSEvent.removeMonitor) }
         return await run(alert, in: window) == .alertFirstButtonReturn
+    }
+
+    /// Cancel answers Return (default button, as on Linux) and Escape;
+    /// Delete has no key equivalent, so no key deletes.
+    static func makeCancelDefault(delete: NSButton, cancel: NSButton, in alert: NSAlert) {
+        delete.keyEquivalent = ""
+        cancel.keyEquivalent = "\u{1b}"
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+    }
+
+    /// Escape clicks `cancel` and is consumed; other keys pass.
+    static func escapeHandler(cancel: NSButton) -> (NSEvent) -> NSEvent? {
+        { [weak cancel] event in
+            guard event.keyCode == 53, let cancel else { return event }
+            cancel.performClick(nil)
+            return nil
+        }
     }
 
     /// The rwx matrix with the octal value (`chmod_dialog.rs`); the recursive

@@ -64,3 +64,43 @@ final class OperationsTests: XCTestCase {
         XCTAssertEqual(names, [])
     }
 }
+
+/// The delete confirmation must never delete from the keyboard.
+@MainActor
+final class DeleteAlertKeyTests: XCTestCase {
+    private final class Spy: NSObject {
+        var clicks: [String] = []
+        @objc func cancel(_ sender: Any?) { clicks.append("cancel") }
+        @objc func delete(_ sender: Any?) { clicks.append("delete") }
+    }
+
+    private func key(_ characters: String, code: UInt16, window: NSWindow) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code
+        )!
+    }
+
+    func testReturnAndEscapeCancelNeverDelete() {
+        let alert = NSAlert()
+        let delete = alert.addButton(withTitle: "Delete")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        OperationDialogs.makeCancelDefault(delete: delete, cancel: cancel, in: alert)
+        let spy = Spy()
+        delete.target = spy
+        delete.action = #selector(Spy.delete)
+        cancel.target = spy
+        cancel.action = #selector(Spy.cancel)
+        let window = alert.window
+
+        XCTAssertEqual(delete.keyEquivalent, "")
+        _ = window.performKeyEquivalent(with: key("\r", code: 36, window: window))
+        let handled = OperationDialogs.escapeHandler(cancel: cancel)(key("\u{1b}", code: 53, window: window))
+        XCTAssertNil(handled)
+        let other = key("x", code: 7, window: window)
+        XCTAssertNotNil(OperationDialogs.escapeHandler(cancel: cancel)(other))
+        XCTAssertEqual(spy.clicks, ["cancel", "cancel"])
+    }
+}
