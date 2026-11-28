@@ -14,8 +14,8 @@ use tokio::sync::Mutex as TokioMutex;
 
 use crate::protocol::{self, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry};
 
-/// Global tokio runtime shared across all connections.
-fn tokio_runtime() -> &'static Runtime {
+/// Global tokio runtime shared across all connections and transfer queues.
+pub(crate) fn runtime() -> &'static Runtime {
     static RT: OnceLock<Runtime> = OnceLock::new();
     RT.get_or_init(|| Runtime::new().expect("Failed to create tokio runtime"))
 }
@@ -37,7 +37,7 @@ pub struct ConnectionHandle {
 impl ConnectionHandle {
     /// Connect to a remote server. Await it from the frontend's executor.
     pub async fn connect(config: ConnectionConfig) -> Result<Self, ProtocolError> {
-        let rt = tokio_runtime();
+        let rt = runtime();
         let handle = rt.handle().clone();
 
         let host_label = format!("{}@{}:{}", config.username, config.host, config.port);
@@ -79,6 +79,17 @@ impl ConnectionHandle {
             host_label,
             current_dir: Mutex::new(initial_dir),
         })
+    }
+
+    /// Wrap a protocol that is already connected, e.g. an in-memory server
+    /// in tests or a connection a frontend established itself.
+    pub fn from_protocol(protocol: Box<dyn Protocol>, host_label: String, initial_dir: String) -> Self {
+        Self {
+            protocol: Arc::new(TokioMutex::new(protocol)),
+            rt_handle: runtime().handle().clone(),
+            host_label,
+            current_dir: Mutex::new(initial_dir),
+        }
     }
 
     /// List a remote directory.

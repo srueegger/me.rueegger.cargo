@@ -24,3 +24,6 @@ pub mod format;
 pub mod protocol;
 pub mod sites;
 pub mod transfer;
+
+#[cfg(test)]
+mod testing;
