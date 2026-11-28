@@ -123,12 +123,22 @@ jobs:
 
   macos:
     name: macOS app
-    runs-on: macos-15
+    # macos-26 ships the Xcode with Swift 6.2 that the app needs
+    # (@concurrent); the default Xcode of macos-15 is too old.
+    runs-on: macos-26
     # Needed only to attach the ZIP to the GitHub release on tags.
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+
+      - name: Select newest Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$xcode" ]; then
+            sudo xcode-select -s "$xcode"
+          fi
+          xcodebuild -version
 
       - name: Set up toolchain
         run: |

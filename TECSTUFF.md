@@ -278,7 +278,7 @@ Full release flow:
   the current repository from the server, import and sign both builds,
   update the metadata and upload to https://flatpak.rueegger.dev.
 
-- **The `macos` job** (`macos-15`, every push and pull request): installs
+- **The `macos` job** (`macos-26`, newest installed Xcode for Swift 6.2, every push and pull request): installs
   xcodegen, runs the macOS tests, builds the ZIP with `scripts/mac-build.sh`
   and keeps it as artifact `macos-arm64` for 14 days. On `v*` tags it
   creates the draft release `vX.Y` (if missing) and uploads the ZIP with
