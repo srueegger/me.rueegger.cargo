@@ -3,6 +3,8 @@ options:
   bundleIdPrefix: me.rueegger
   deploymentTarget:
     macOS: "15.0"
+  developmentLanguage: en
+  knownRegions: [en, de]
 targets:
   Cargo:
     type: application
