@@ -54,3 +54,22 @@ final class SiteActivationTests: XCTestCase {
         )
     }
 }
+
+/// Which events that change the sidebar selection connect.
+final class SidebarSelectionTests: XCTestCase {
+    func testRightClicksNeverActivate() {
+        XCTAssertEqual(SidebarSelectionEffect.of(.rightMouseDown), .select)
+        XCTAssertEqual(SidebarSelectionEffect.of(.rightMouseUp), .select)
+        XCTAssertEqual(SidebarSelectionEffect.of(.leftMouseDown, modifiers: .control), .select)
+        XCTAssertTrue(SidebarSelectionEffect.opensContextMenu(.rightMouseDown, modifiers: []))
+        XCTAssertTrue(SidebarSelectionEffect.opensContextMenu(.leftMouseUp, modifiers: .control))
+    }
+
+    func testClicksActivateKeysOnlySelect() {
+        XCTAssertEqual(SidebarSelectionEffect.of(.leftMouseDown), .activateMouse)
+        XCTAssertEqual(SidebarSelectionEffect.of(.leftMouseUp, modifiers: .command), .activateMouse)
+        XCTAssertEqual(SidebarSelectionEffect.of(.keyDown), .select)
+        XCTAssertEqual(SidebarSelectionEffect.of(nil), .activate)
+        XCTAssertFalse(SidebarSelectionEffect.opensContextMenu(.leftMouseDown, modifiers: []))
+    }
+}

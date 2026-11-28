@@ -20,6 +20,43 @@ extension FfiProtocol {
     }
 }
 
+/// What an event that changed the sidebar selection does.
+enum SidebarSelectionEffect: Equatable {
+    /// Only select (keyboard navigation, the context menu's click).
+    case select
+    /// Activate the row; the click's tap must not activate it again.
+    case activateMouse
+    /// Activate the row (accessibility selection and the like).
+    case activate
+
+    static func of(_ type: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags = []) -> Self {
+        if opensContextMenu(type, modifiers: modifiers) {
+            return .select
+        }
+        switch type {
+        case .keyDown:
+            return .select
+        case .leftMouseDown, .leftMouseUp:
+            return .activateMouse
+        default:
+            return .activate
+        }
+    }
+
+    /// A right click or Control-click opens the context menu and must never
+    /// connect, switch or disconnect.
+    static func opensContextMenu(_ type: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        switch type {
+        case .rightMouseDown, .rightMouseUp:
+            return true
+        case .leftMouseDown, .leftMouseUp:
+            return modifiers.contains(.control)
+        default:
+            return false
+        }
+    }
+}
+
 /// Saved connections. Activating a row (click, Return, accessibility
 /// selection or press) connects, or disconnects the active one; arrow keys
 /// only move the selection.
@@ -112,7 +149,8 @@ struct SidebarView: View {
         // A click on the already selected row changes no selection
         .simultaneousGesture(TapGesture().onEnded {
             guard let event = NSApp.currentEvent, event.clickCount == 1,
-                  event.eventNumber != selectingMouseEvent
+                  event.eventNumber != selectingMouseEvent,
+                  !SidebarSelectionEffect.opensContextMenu(event.type, modifiers: event.modifierFlags)
             else { return }
             activate(site.id)
         })
@@ -146,12 +184,12 @@ struct SidebarView: View {
             selection = newValue
             guard let newValue else { return }
             let event = NSApp.currentEvent
-            switch event?.type {
-            case .keyDown:
+            switch SidebarSelectionEffect.of(event?.type, modifiers: event?.modifierFlags ?? []) {
+            case .select:
                 return
-            case .leftMouseDown, .leftMouseUp:
+            case .activateMouse:
                 selectingMouseEvent = event?.eventNumber
-            default:
+            case .activate:
                 break
             }
             activate(newValue)
