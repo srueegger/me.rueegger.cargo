@@ -84,6 +84,10 @@ impl MemoryProtocol {
         }
     }
 
+    pub(crate) fn is_dir(&self, path: &str) -> bool {
+        matches!(self.state.lock().unwrap().nodes.get(path), Some(Node::Dir))
+    }
+
     pub(crate) fn set_offline(&self, offline: bool) {
         self.state.lock().unwrap().offline = offline;
     }

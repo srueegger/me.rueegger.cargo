@@ -13,6 +13,12 @@
 
 use crate::protocol::RemoteEntry;
 
+pub mod expand;
+pub mod model;
+
+pub use expand::{expand, join_remote};
+pub use model::*;
+
 /// What to do when a destination file already exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictAction {

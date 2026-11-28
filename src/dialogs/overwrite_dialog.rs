@@ -13,15 +13,8 @@ use adw::prelude::*;
 
 // The decision logic lives in the core; re-exported for the transfer queue.
 pub use cargo_core::transfer::{
-    local_file_info, remote_file_exists, should_transfer, ConflictAction,
+    local_file_info, remote_file_exists, should_transfer, ConflictAction, ConflictResolution,
 };
-
-/// The result returned by the overwrite confirmation dialog.
-#[derive(Debug, Clone)]
-pub struct ConflictResolution {
-    pub action: ConflictAction,
-    pub apply_to_queue: bool,
-}
 
 /// Show an overwrite confirmation dialog for the given filename.
 /// Returns `None` if the dialog was dismissed (treated as Skip).

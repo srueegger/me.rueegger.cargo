@@ -3,6 +3,8 @@ use libadwaita as adw;
 
 use gettextrs::gettext;
 
+use cargo_core::transfer::{expand, Direction, Selection};
+
 use crate::transfer::item::*;
 use crate::transfer::queue::TransferQueue;
 
@@ -164,79 +166,20 @@ impl CargoWindow {
             };
             let imp = window.imp();
 
-            let mut transfers: Vec<(String, String, String)> = Vec::new();
-
-            for (name, is_dir) in &items {
-                let local_path = local_dir.join(name);
-                let remote_path = if remote_dir.ends_with('/') {
-                    format!("{}{}", remote_dir, name)
-                } else {
-                    format!("{}/{}", remote_dir, name)
-                };
-
-                if !is_dir {
-                    transfers.push((
-                        name.clone(),
-                        local_path.display().to_string(),
-                        remote_path,
-                    ));
-                } else {
-                    match direction {
-                        TransferDirection::Upload => {
-                            let mut dirs_to_walk =
-                                vec![(local_path.clone(), remote_path.clone())];
-                            while let Some((ldir, rdir)) = dirs_to_walk.pop() {
-                                let _ = conn.mkdir(&rdir).await;
-                                let Ok(entries) = std::fs::read_dir(&ldir) else {
-                                    continue;
-                                };
-                                for entry in entries.flatten() {
-                                    let ename =
-                                        entry.file_name().to_string_lossy().to_string();
-                                    let epath = entry.path();
-                                    let rpath = format!("{}/{}", rdir, ename);
-                                    if entry
-                                        .file_type()
-                                        .map(|t| t.is_dir())
-                                        .unwrap_or(false)
-                                    {
-                                        dirs_to_walk.push((epath, rpath));
-                                    } else {
-                                        transfers.push((
-                                            ename,
-                                            epath.display().to_string(),
-                                            rpath,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        TransferDirection::Download => {
-                            let mut dirs_to_walk =
-                                vec![(local_path.clone(), remote_path.clone())];
-                            while let Some((ldir, rdir)) = dirs_to_walk.pop() {
-                                let _ = std::fs::create_dir_all(&ldir);
-                                let Ok(entries) = conn.list_dir(&rdir).await else {
-                                    continue;
-                                };
-                                for entry in entries {
-                                    let lpath = ldir.join(&entry.name);
-                                    let rpath = format!("{}/{}", rdir, entry.name);
-                                    if entry.is_dir {
-                                        dirs_to_walk.push((lpath, rpath));
-                                    } else {
-                                        transfers.push((
-                                            entry.name.clone(),
-                                            lpath.display().to_string(),
-                                            rpath,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            let selection: Vec<Selection> = items
+                .into_iter()
+                .map(|(name, is_dir)| Selection { name, is_dir })
+                .collect();
+            let core_direction = match direction {
+                TransferDirection::Upload => Direction::Upload,
+                TransferDirection::Download => Direction::Download,
+            };
+            let requests =
+                expand(&conn, &selection, &local_dir, &remote_dir, core_direction).await;
+            let transfers: Vec<(String, String, String)> = requests
+                .into_iter()
+                .map(|r| (r.filename, r.local_path.display().to_string(), r.remote_path))
+                .collect();
 
             for (filename, local_path, remote_path) in &transfers {
                 let transfer = match direction {
