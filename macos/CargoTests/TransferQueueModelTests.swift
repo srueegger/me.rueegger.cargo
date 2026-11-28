@@ -93,6 +93,33 @@ final class TransferQueueModelTests: XCTestCase {
         XCTAssertTrue(names.contains("a.txt"))
     }
 
+    func testStaleDrainAfterRestartKeepsTheConnection() async throws {
+        let model = makeModel()
+        model.canAskConflicts = true
+        var released: [FfiConnection] = []
+        model.onRelease = { released.append($0) }
+        let connection = testMemoryConnection()
+        model.attach(connection) // the first queue gets tag 1
+        try await seed(model, connection)
+
+        // Round 2 on the same queue, held open by the conflict question
+        XCTAssertTrue(model.enqueue([upload("a.txt"), upload("b.txt")], for: connection))
+        try await waitUntil { model.conflicts.count == 1 }
+        model.detach()
+        XCTAssertTrue(released.isEmpty, "a running queue keeps its connection")
+
+        // Round 1's drained event, still on its way to the main actor
+        model.handle(.drained(FfiSummary(uploadsCompleted: 1, downloadsCompleted: 0, failed: 0, lastCompleted: nil)), from: 1)
+        XCTAssertTrue(released.isEmpty, "a stale drain must not release a running round's connection")
+
+        // Round 2's own drain releases it
+        model.answerConflict(FfiConflictAnswer(action: .overwrite, applyToQueue: false))
+        try await waitUntil { released.count == 1 }
+        XCTAssertTrue(released.first === connection)
+        let names = try await remoteNames(connection)
+        XCTAssertEqual(names, ["a.txt", "b.txt"])
+    }
+
     func testConflictWithoutWindowSkips() async throws {
         let model = makeModel()
         let connection = testMemoryConnection()

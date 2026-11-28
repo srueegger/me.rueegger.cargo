@@ -271,7 +271,11 @@ final class TransferQueueModel {
             notifier(summary)
             _ = cores[tag]?.queue.clearFinished()
             removeFinishedRows()
-            if current?.tag != tag, let core = cores.removeValue(forKey: tag) {
+            // A detached queue is done, unless this event is a stale one of
+            // an earlier round and a new round runs already: that round's
+            // own drained event releases it
+            if current?.tag != tag, let core = cores[tag], !core.queue.isRunning() {
+                cores[tag] = nil
                 onRelease?(core.connection)
             }
             if let activity = activities.removeValue(forKey: tag) {
