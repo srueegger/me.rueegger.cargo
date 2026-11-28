@@ -39,23 +39,33 @@ enum QueueEvent {
     Conflict(String, async_channel::Sender<Option<ConflictResolution>>),
 }
 
+/// Identifies the core queue (one per connection) an event came from.
+type QueueTag = u64;
+
 /// Runs on tokio threads; only forwards into the channel.
 struct ChannelBridge {
-    tx: async_channel::Sender<QueueEvent>,
+    tag: QueueTag,
+    tx: async_channel::Sender<(QueueTag, QueueEvent)>,
+}
+
+impl ChannelBridge {
+    fn send(&self, event: QueueEvent) -> bool {
+        self.tx.try_send((self.tag, event)).is_ok()
+    }
 }
 
 impl TransferObserver for ChannelBridge {
     fn item_added(&self, info: TransferInfo) {
-        let _ = self.tx.try_send(QueueEvent::Added(info));
+        self.send(QueueEvent::Added(info));
     }
     fn status_changed(&self, id: TransferId, status: Status, error: Option<String>) {
-        let _ = self.tx.try_send(QueueEvent::Status(id, status, error));
+        self.send(QueueEvent::Status(id, status, error));
     }
     fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>) {
-        let _ = self.tx.try_send(QueueEvent::Progress(id, bytes_transferred, total_bytes));
+        self.send(QueueEvent::Progress(id, bytes_transferred, total_bytes));
     }
     fn queue_drained(&self, summary: QueueSummary) {
-        let _ = self.tx.try_send(QueueEvent::Drained(summary));
+        self.send(QueueEvent::Drained(summary));
     }
 }
 
@@ -63,9 +73,9 @@ impl TransferObserver for ChannelBridge {
 impl ConflictResolver for ChannelBridge {
     async fn resolve(&self, filename: &str) -> Option<ConflictResolution> {
         let (reply_tx, reply_rx) = async_channel::bounded(1);
-        self.tx
-            .try_send(QueueEvent::Conflict(filename.to_string(), reply_tx))
-            .ok()?;
+        if !self.send(QueueEvent::Conflict(filename.to_string(), reply_tx)) {
+            return None;
+        }
         reply_rx.recv().await.ok().flatten()
     }
 }
@@ -73,9 +83,14 @@ impl ConflictResolver for ChannelBridge {
 pub struct GtkTransferQueue {
     store: gio::ListStore,
     items: RefCell<HashMap<TransferId, TransferItem>>,
-    core: RefCell<Option<Arc<TransferQueue>>>,
-    bridge: Arc<ChannelBridge>,
-    hold_guard: RefCell<Option<gio::ApplicationHoldGuard>>,
+    /// Queue of the current connection.
+    current: RefCell<Option<(QueueTag, Arc<TransferQueue>)>>,
+    /// Queues still working, including those of closed connections.
+    cores: RefCell<HashMap<QueueTag, Arc<TransferQueue>>>,
+    /// One application hold per queue with an active round.
+    holds: RefCell<HashMap<QueueTag, gio::ApplicationHoldGuard>>,
+    tx: async_channel::Sender<(QueueTag, QueueEvent)>,
+    next_tag: std::cell::Cell<QueueTag>,
 }
 
 impl std::fmt::Debug for GtkTransferQueue {
@@ -90,20 +105,20 @@ impl GtkTransferQueue {
         let queue = Rc::new(Self {
             store: gio::ListStore::new::<TransferItem>(),
             items: RefCell::new(HashMap::new()),
-            core: RefCell::new(None),
-            bridge: Arc::new(ChannelBridge { tx }),
-            hold_guard: RefCell::new(None),
+            current: RefCell::new(None),
+            cores: RefCell::new(HashMap::new()),
+            holds: RefCell::new(HashMap::new()),
+            tx,
+            next_tag: std::cell::Cell::new(1),
         });
 
-        let queue_weak = Rc::downgrade(&queue);
+        // The loop owns the queue, not the window: transfers keep running
+        // and holding the application after the window is closed.
+        let owned = queue.clone();
         let window_weak = window.downgrade();
         glib::spawn_future_local(async move {
-            while let Ok(event) = rx.recv().await {
-                let (Some(queue), Some(window)) = (queue_weak.upgrade(), window_weak.upgrade())
-                else {
-                    return;
-                };
-                queue.handle(&window, event).await;
+            while let Ok((tag, event)) = rx.recv().await {
+                owned.handle(window_weak.upgrade().as_ref(), tag, event).await;
             }
         });
         queue
@@ -119,27 +134,45 @@ impl GtkTransferQueue {
 
     /// Start a core queue for a new connection.
     pub fn attach(&self, conn: Arc<ConnectionHandle>) {
-        let bridge = self.bridge.clone();
-        *self.core.borrow_mut() = Some(TransferQueue::new(conn, bridge.clone(), bridge));
+        let tag = self.next_tag.get();
+        self.next_tag.set(tag + 1);
+        let bridge = Arc::new(ChannelBridge { tag, tx: self.tx.clone() });
+        let core = TransferQueue::new(conn, bridge.clone(), bridge);
+        self.cores.borrow_mut().insert(tag, core.clone());
+        *self.current.borrow_mut() = Some((tag, core));
     }
 
-    /// Forget the core queue of a closed connection. Transfers still running
-    /// in it keep reporting until they end.
+    /// Stop using the current queue. Transfers still running in it keep
+    /// reporting until its round ends.
     pub fn detach(&self) {
-        self.core.borrow_mut().take();
+        if let Some((tag, core)) = self.current.borrow_mut().take() {
+            if !core.is_running() {
+                self.cores.borrow_mut().remove(&tag);
+            }
+        }
     }
 
-    pub fn enqueue(&self, requests: Vec<TransferRequest>) {
-        if let Some(core) = self.core.borrow().as_ref() {
-            core.enqueue(requests);
+    /// Queue `requests` if `conn` is still the current connection; they were
+    /// expanded against it. Returns false (nothing queued) otherwise.
+    pub fn enqueue(&self, conn: &Arc<ConnectionHandle>, requests: Vec<TransferRequest>) -> bool {
+        match self.current.borrow().as_ref() {
+            Some((_, core)) if Arc::ptr_eq(core.connection(), conn) => {
+                core.enqueue(requests);
+                true
+            }
+            _ => false,
         }
     }
 
     /// Remove completed, failed and skipped transfers from the list.
     pub fn clear_completed(&self) {
-        if let Some(core) = self.core.borrow().as_ref() {
+        if let Some((_, core)) = self.current.borrow().as_ref() {
             core.clear_finished();
         }
+        self.remove_finished_rows();
+    }
+
+    fn remove_finished_rows(&self) {
         let mut i = 0;
         while i < self.store.n_items() {
             let item: TransferItem = self.store.item(i).and_downcast().unwrap();
@@ -156,16 +189,16 @@ impl GtkTransferQueue {
         self.items.borrow().get(&id).cloned()
     }
 
-    async fn handle(&self, window: &CargoWindow, event: QueueEvent) {
+    async fn handle(&self, window: Option<&CargoWindow>, tag: QueueTag, event: QueueEvent) {
         match event {
             QueueEvent::Added(info) => {
                 let item = TransferItem::new(info.id, &info.request);
                 self.store.append(&item);
                 self.items.borrow_mut().insert(info.id, item);
                 // Keep the application alive while transfers are active
-                if self.hold_guard.borrow().is_none() {
+                if !self.holds.borrow().contains_key(&tag) {
                     if let Some(app) = gio::Application::default() {
-                        *self.hold_guard.borrow_mut() = Some(app.hold());
+                        self.holds.borrow_mut().insert(tag, app.hold());
                     }
                 }
             }
@@ -178,7 +211,7 @@ impl GtkTransferQueue {
                     item.set_progress(1.0);
                 }
                 item.set_status(status_from(status));
-                if matches!(status, Status::Completed | Status::Failed) {
+                if let (Some(window), Status::Completed | Status::Failed) = (window, status) {
                     window.reload_after_transfer(item.direction());
                 }
             }
@@ -193,14 +226,25 @@ impl GtkTransferQueue {
                 }
             }
             QueueEvent::Conflict(filename, reply) => {
-                let answer = dialogs::show_overwrite_dialog(window, &filename).await;
+                // Without a window nobody can answer: skip the file.
+                let answer = match window {
+                    Some(window) => dialogs::show_overwrite_dialog(window, &filename).await,
+                    None => None,
+                };
                 let _ = reply.send(answer).await;
             }
             QueueEvent::Drained(summary) => {
                 send_completion_notification(&summary);
-                self.clear_completed();
-                // Release the application hold now that transfers are done
-                self.hold_guard.borrow_mut().take();
+                if let Some(core) = self.cores.borrow().get(&tag) {
+                    core.clear_finished();
+                }
+                self.remove_finished_rows();
+                let is_current = matches!(self.current.borrow().as_ref(), Some((t, _)) if *t == tag);
+                if !is_current {
+                    self.cores.borrow_mut().remove(&tag);
+                }
+                // Release this queue's application hold now that its round is done
+                self.holds.borrow_mut().remove(&tag);
             }
         }
     }

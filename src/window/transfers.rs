@@ -175,9 +175,10 @@ impl CargoWindow {
             };
             let requests =
                 expand(&conn, &selection, &local_dir, &remote_dir, core_direction).await;
-            if !requests.is_empty() {
+            // Expansion awaits the server; skip if the user switched or
+            // closed the connection meanwhile.
+            if !requests.is_empty() && imp.transfer_queue.get().unwrap().enqueue(&conn, requests) {
                 imp.transfer_revealer.set_reveal_child(true);
-                imp.transfer_queue.get().unwrap().enqueue(requests);
             }
         });
     }
