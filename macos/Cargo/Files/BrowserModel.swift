@@ -9,6 +9,14 @@
 import Foundation
 import Observation
 
+/// Entries to transfer and the two folders they go between.
+struct TransferSelection: Equatable {
+    var direction: FfiDirection
+    var localDir: String
+    var remoteDir: String
+    var selection: [FfiSelection]
+}
+
 /// The two file lists side by side and synchronized browsing between them
 /// (`src/window/sync_nav.rs`).
 @MainActor
@@ -22,9 +30,8 @@ final class BrowserModel {
 
     /// A remote listing of that connection failed (the connection is gone).
     @ObservationIgnored var onConnectionError: ((String, FfiConnection) -> Void)?
-    /// Uploads entries of the local list or downloads entries of the remote
-    /// list; set by the transfer queue (Task 7). `nil` disables transfers.
-    var onTransfer: ((Side, [FfiEntry]) -> Void)?
+    /// Expands and queues a transfer; `nil` disables transfers.
+    var onTransfer: ((TransferSelection) -> Void)?
 
     init(local: FileListModel = FileListModel(
         side: .local,
@@ -38,6 +45,9 @@ final class BrowserModel {
         local.onActivateFile = { [weak self] entry in
             self?.transfer(from: .local, [entry])
         }
+        local.onDrop = { [weak self] drag in
+            self?.drop(drag, on: .local) ?? false
+        }
     }
 
     /// Show the remote list of `connection`; its listing errors are
@@ -49,6 +59,9 @@ final class BrowserModel {
         }
         remote.onActivateFile = { [weak self] entry in
             self?.transfer(from: .remote, [entry])
+        }
+        remote.onDrop = { [weak self] drag in
+            self?.drop(drag, on: .remote) ?? false
         }
         remote.onConnectionError = { [weak self, weak remote] message in
             // A list from an earlier connection no longer counts
@@ -66,10 +79,47 @@ final class BrowserModel {
         remote != nil && onTransfer != nil
     }
 
+    var canUpload: Bool {
+        canTransfer && !local.selectedNames.isEmpty
+    }
+
+    var canDownload: Bool {
+        canTransfer && !(remote?.selectedNames.isEmpty ?? true)
+    }
+
+    func upload() {
+        transfer(from: .local, local.selectedEntries)
+    }
+
+    func download() {
+        if let remote {
+            transfer(from: .remote, remote.selectedEntries)
+        }
+    }
+
     /// The selection (or an activated file) of one list goes to the other.
     func transfer(from side: Side, _ entries: [FfiEntry]) {
-        guard canTransfer, !entries.isEmpty else { return }
-        onTransfer?(side, entries)
+        guard let remote, canTransfer, !entries.isEmpty else { return }
+        onTransfer?(TransferSelection(
+            direction: side == .local ? .upload : .download,
+            localDir: local.path,
+            remoteDir: remote.path,
+            selection: entries.map { FfiSelection(name: $0.name, isDir: $0.isDir) }
+        ))
+    }
+
+    /// Entries dragged from the other list start a transfer into this one
+    /// (`src/window/drag_drop.rs`).
+    func drop(_ drag: EntryDrag, on side: Side) -> Bool {
+        guard let remote, canTransfer, drag.side != side, !drag.names.isEmpty else { return false }
+        let upload = drag.side == .local
+        onTransfer?(TransferSelection(
+            direction: upload ? .upload : .download,
+            localDir: upload ? drag.path : local.path,
+            remoteDir: upload ? remote.path : drag.path,
+            selection: drag.selection
+        ))
+        return true
     }
 
     func setShowHidden(_ show: Bool) async {

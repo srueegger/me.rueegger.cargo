@@ -22,6 +22,17 @@ struct CargoCommands: Commands {
                 model.siteManager = SiteManagerRequest(selectedSiteID: nil)
             }
             .keyboardShortcut("s")
+            Divider()
+            Button("Upload Selected Files") {
+                model.browser.upload()
+            }
+            .keyboardShortcut("u")
+            .disabled(!model.browser.canUpload)
+            Button("Download Selected Files") {
+                model.browser.download()
+            }
+            .keyboardShortcut("d")
+            .disabled(!model.browser.canDownload)
         }
         CommandGroup(before: .toolbar) {
             Button("Refresh") {

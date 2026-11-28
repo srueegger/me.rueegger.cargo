@@ -18,29 +18,35 @@ struct BrowserView: View {
     private var browser: BrowserModel { model.browser }
 
     var body: some View {
-        EvenSplitView(
-            left: FilePanelView(model: browser.local),
-            right: RemotePane(model: model)
-        )
+        VStack(spacing: 0) {
+            EvenSplitView(
+                left: FilePanelView(model: browser.local),
+                right: RemotePane(model: model)
+            )
+            if model.transfers.isRevealed {
+                Divider()
+                TransferListView(model: model.transfers)
+                    .transition(.move(edge: .bottom))
+            }
+        }
+        .animation(.default, value: model.transfers.isRevealed)
         .toolbar {
             ToolbarItemGroup {
                 Button {
-                    browser.transfer(from: .local, browser.local.selectedEntries)
+                    browser.upload()
                 } label: {
                     Label("Upload", systemImage: "arrow.up.doc")
                 }
                 .help("Upload selected files")
-                .disabled(!browser.canTransfer)
+                .disabled(!browser.canUpload)
 
                 Button {
-                    if let remote = browser.remote {
-                        browser.transfer(from: .remote, remote.selectedEntries)
-                    }
+                    browser.download()
                 } label: {
                     Label("Download", systemImage: "arrow.down.doc")
                 }
                 .help("Download selected files")
-                .disabled(!browser.canTransfer)
+                .disabled(!browser.canDownload)
             }
             ToolbarItemGroup {
                 Toggle(isOn: $showHidden) {

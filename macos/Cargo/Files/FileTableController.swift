@@ -31,8 +31,9 @@ final class FileTable: NSTableView {
 
 /// One file list: Name (with icon), Size, Modified, Permissions; sortable,
 /// multiple selection, double-click opens folders or activates files.
-/// Drag and drop (Tasks 7/8), the context menu (Task 9) and Space for
-/// Quick Look (Task 8) hook in here later.
+/// Rows drag into the other list to transfer them. Finder drag (Task 8),
+/// the context menu (Task 9) and Space for Quick Look (Task 8) hook in here
+/// later.
 final class FileTableController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     let model: FileListModel
     private let tableView = FileTable()
@@ -76,6 +77,9 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
             guard let model = self?.model else { return }
             Task { await model.up() }
         }
+        tableView.registerForDraggedTypes([.cargoEntry])
+        tableView.setDraggingSourceOperationMask(.copy, forLocal: true)
+        tableView.setDraggingSourceOperationMask([], forLocal: false)
         tableView.sortDescriptors = model.sort.map {
             NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)
         }
@@ -166,6 +170,39 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
         if keys != model.sort {
             model.sort = keys
         }
+    }
+
+    // MARK: Drag and drop
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+        guard rows.indices.contains(row) else { return nil }
+        let entry = rows[row]
+        return EntryDrag(side: model.side, path: model.path, names: [entry.name], isDir: [entry.isDir])
+            .pasteboardItem()
+    }
+
+    /// Entries of the other list drop onto the whole table.
+    func tableView(
+        _ tableView: NSTableView,
+        validateDrop info: any NSDraggingInfo,
+        proposedRow row: Int,
+        proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        guard let drag = EntryDrag.read(from: info.draggingPasteboard), drag.side != model.side else {
+            return []
+        }
+        tableView.setDropRow(-1, dropOperation: .on)
+        return .copy
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
+        acceptDrop info: any NSDraggingInfo,
+        row: Int,
+        dropOperation: NSTableView.DropOperation
+    ) -> Bool {
+        guard let drag = EntryDrag.read(from: info.draggingPasteboard) else { return false }
+        return model.onDrop?(drag) ?? false
     }
 
     // MARK: NSTableViewDelegate

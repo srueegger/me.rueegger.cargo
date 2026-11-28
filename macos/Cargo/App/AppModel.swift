@@ -52,6 +52,7 @@ enum SiteActivation: Equatable {
 final class AppModel {
     var sites: SitesModel
     let browser: BrowserModel
+    let transfers: TransferQueueModel
     var connection: FfiConnection?
     var connectedSiteID: String?
     var isConnecting = false
@@ -62,11 +63,22 @@ final class AppModel {
     var passwordPrompt: FfiSite?
     var siteManager: SiteManagerRequest?
 
-    init(sites: SitesModel = SitesModel(), browser: BrowserModel = BrowserModel()) {
+    init(
+        sites: SitesModel = SitesModel(),
+        browser: BrowserModel = BrowserModel(),
+        transfers: TransferQueueModel = TransferQueueModel()
+    ) {
         self.sites = sites
         self.browser = browser
+        self.transfers = transfers
         browser.onConnectionError = { [weak self] message, connection in
             Task { await self?.handleConnectionError(message, from: connection) }
+        }
+        browser.onTransfer = { [weak self] selection in
+            Task { await self?.transfer(selection) }
+        }
+        transfers.onReload = { [weak self] direction in
+            self?.reloadAfterTransfer(direction)
         }
     }
 
@@ -98,7 +110,9 @@ final class AppModel {
             // nothing of it is attached while it shuts down
             let old = connection
             browser.detach()
+            transfers.detach()
             connection = new
+            transfers.attach(new)
             connectedSiteID = site.id
             showFiles(of: site, on: new)
             if let old {
@@ -112,6 +126,7 @@ final class AppModel {
     func disconnect() async {
         guard let old = connection else { return }
         browser.detach()
+        transfers.detach()
         connection = nil
         connectedSiteID = nil
         try? await old.disconnect()
@@ -124,6 +139,28 @@ final class AppModel {
         guard let connection, connection === failed else { return }
         errorMessage = String(localized: "Error: \(message)")
         await disconnect()
+    }
+
+    /// Expand folders and queue the files (`enqueue_items` on Linux). The
+    /// expansion awaits the server; a connection switched meanwhile queues
+    /// nothing.
+    func transfer(_ selection: TransferSelection) async {
+        guard let connection else { return }
+        let requests = await connection.expand(
+            selection: selection.selection,
+            localDir: selection.localDir,
+            remoteDir: selection.remoteDir,
+            direction: selection.direction
+        )
+        _ = transfers.enqueue(requests, for: connection)
+    }
+
+    /// Reload the list a finished transfer wrote into.
+    private func reloadAfterTransfer(_ direction: FfiDirection) {
+        let list = direction == .upload ? browser.remote : browser.local
+        if let list {
+            Task { await list.reload() }
+        }
     }
 
     /// Remote list at the site's remote folder or the server's start

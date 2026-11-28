@@ -6,6 +6,7 @@
 // the Free Software Foundation; either version 2 of the License, or
 // (at your option) any later version.
 
+import AppKit
 import XCTest
 @testable import Cargo
 
@@ -89,5 +90,34 @@ final class BrowserModelTests: XCTestCase {
 
         browser.detach()
         XCTAssertNil(browser.remote)
+    }
+    func testDropFromOtherListTransfers() throws {
+        let (browser, _) = makeBrowser()
+        var started: [TransferSelection] = []
+        browser.onTransfer = { started.append($0) }
+        let drag = EntryDrag(side: .remote, path: "/srv/in", names: ["a.txt", "dir"], isDir: [false, true])
+
+        XCTAssertFalse(browser.drop(drag, on: .remote), "no drop onto the source list")
+        XCTAssertTrue(browser.drop(drag, on: .local))
+        XCTAssertEqual(started, [TransferSelection(
+            direction: .download,
+            localDir: directory.path,
+            remoteDir: "/srv/in",
+            selection: [FfiSelection(name: "a.txt", isDir: false), FfiSelection(name: "dir", isDir: true)]
+        )])
+    }
+
+    func testDragPayloadJoinsRows() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("cargo-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([
+            EntryDrag(side: .local, path: "/tmp", names: ["a"], isDir: [false]).pasteboardItem(),
+            EntryDrag(side: .local, path: "/tmp", names: ["b"], isDir: [true]).pasteboardItem(),
+        ])
+        XCTAssertEqual(
+            EntryDrag.read(from: pasteboard),
+            EntryDrag(side: .local, path: "/tmp", names: ["a", "b"], isDir: [false, true])
+        )
     }
 }

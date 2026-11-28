@@ -31,7 +31,7 @@ struct RemoteSource: DirectorySource {
     }
 }
 
-enum Side: Sendable {
+enum Side: String, Sendable, Codable {
     case local, remote
 }
 
@@ -69,6 +69,8 @@ final class FileListModel {
     @ObservationIgnored var onConnectionError: ((String) -> Void)?
     /// A file (not a folder) was double-clicked or opened with Return.
     @ObservationIgnored var onActivateFile: ((FfiEntry) -> Void)?
+    /// Entries of the other list were dropped here; true if accepted.
+    @ObservationIgnored var onDrop: ((EntryDrag) -> Bool)?
     /// The user entered a folder or went up (not for `navigate(to:)`).
     @ObservationIgnored var onNavigate: ((NavigationEvent) -> Void)?
 
