@@ -40,6 +40,40 @@ The Rust code is a Cargo workspace with two packages:
 CI and `scripts/vm-test.sh` fail if `cargo-core` gains a dependency on a
 GNOME library. Both packages share the workspace version.
 
+### Native macOS App
+
+Besides the GNOME app there is a SwiftUI app for macOS (arm64, macOS 15+):
+
+- **`ffi/`** (`cargo-ffi`): UniFFI wrapper around `cargo-core`. It builds as
+  a static library (`libcargo_ffi.a`); `uniffi-bindgen` generates the Swift
+  bindings and the module map into `macos/Generated/` (git-ignored).
+- **`macos/`**: the app. `project.yml` (XcodeGen) generates
+  `Cargo.xcodeproj` (git-ignored). A pre-build script calls
+  `scripts/mac-build-core.sh $CONFIGURATION`, which builds the FFI crate for
+  `aarch64-apple-darwin` and regenerates the bindings. Sources are in
+  `macos/Cargo/` (`App`, `Files`, `Operations`, `Sites`, `Transfers`,
+  `Resources`), unit tests in `macos/CargoTests/`. Passwords are kept in the
+  macOS keychain.
+- The macOS app is built on the host, not in the VM.
+
+```bash
+scripts/mac-setup.sh               # one-time: rustup, xcodegen, aarch64-apple-darwin target
+scripts/mac-build-core.sh [debug|release]   # core + Swift bindings
+scripts/mac-build.sh               # release build, ad-hoc signature, dist/Cargo-<X.Y>-macos-arm64.zip
+cd macos && xcodegen && TEST_RUNNER_CARGO_SKIP_KEYCHAIN_TESTS=1 \
+  xcodebuild test -scheme Cargo -destination 'platform=macOS,arch=arm64' -derivedDataPath build
+```
+
+`CARGO_SKIP_KEYCHAIN_TESTS=1` skips the tests that need a login keychain
+(CI runners have none). `xcodebuild` forwards only variables with the
+`TEST_RUNNER_` prefix to the test process, hence the prefix.
+
+The ZIP is signed ad-hoc (`codesign -s -`): there is no Developer ID and no
+notarization, so Gatekeeper blocks the first launch (System Settings →
+Privacy & Security → Open Anyway, or
+`xattr -dr com.apple.quarantine /Applications/Cargo.app`). The About panel
+shows `CFBundleShortVersionString`, which must stay `MAJOR.MINOR`.
+
 ### Transfer Queue
 
 `cargo_core::transfer::TransferQueue` runs transfers one after another on
@@ -215,7 +249,8 @@ Example:
 ```
 
 The script updates: `Cargo.toml`, `Cargo.lock`, `meson.build`, `po/en.po`,
-`po/de.po`, and adds a new `<release>` entry to
+`po/de.po`, `macos/project.yml` (`MARKETING_VERSION` = X.Y,
+`CURRENT_PROJECT_VERSION` + 1), and adds a new `<release>` entry to
 `data/me.rueegger.cargo.metainfo.xml.in` with today's date. Review changes
 with `git diff` before committing.
 
@@ -227,7 +262,9 @@ Full release flow:
 4. Commit, push, open a pull request; CI must be green
 5. Merge to `main`, then tag and push: `git tag -a vX.Y -m "Release version X.Y" && git push origin vX.Y`
 6. Approve the `flatpak-publish` deployment on the workflow run
-7. Create the GitHub release for the tag
+7. The `macos` job has already created a draft GitHub release for the tag
+   (notes from the newest `<release>` in the metainfo) and attached the
+   macOS ZIP; review and publish it
 
 ### Publishing (GitHub Actions)
 
@@ -240,6 +277,13 @@ Full release flow:
 - **Tags `v*`, or a manual run with "publish" ticked:** additionally fetch
   the current repository from the server, import and sign both builds,
   update the metadata and upload to https://flatpak.rueegger.dev.
+
+- **The `macos` job** (`macos-15`, every push and pull request): installs
+  xcodegen, runs the macOS tests, builds the ZIP with `scripts/mac-build.sh`
+  and keeps it as artifact `macos-arm64` for 14 days. On `v*` tags it
+  creates the draft release `vX.Y` (if missing) and uploads the ZIP with
+  `gh release upload --clobber`. It is the only job with
+  `contents: write`, and it needs no secrets.
 
 The publish job runs in the GitHub environment `flatpak-publish` (required
 reviewer) and needs these secrets there:
@@ -324,8 +368,11 @@ me.rueegger.cargo/
 ├── cargo-sources.json      # Offline crate sources for the Flatpak (generated)
 ├── flatpak-cargo-generator.py
 ├── .github/workflows/flatpak.yml  # CI: tests, Flatpak builds, publishing
+├── ffi/                    # cargo-ffi: UniFFI bindings of the core for Swift
+├── macos/                  # Native macOS app (SwiftUI, XcodeGen project.yml)
 ├── scripts/
-│   ├── release.sh          # Version bump
+│   ├── release.sh          # Version bump (incl. macos/project.yml)
+│   ├── mac-*.sh            # macOS app: toolchain, core build, release ZIP
 │   └── vm-*.sh             # Multipass build environment (macOS)
 ├── data/
 │   ├── meson.build

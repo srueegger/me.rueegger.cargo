@@ -121,6 +121,63 @@ jobs:
           path: build-repo-${{ matrix.arch }}.tar
           retention-days: 14
 
+  macos:
+    name: macOS app
+    runs-on: macos-15
+    # Needed only to attach the ZIP to the GitHub release on tags.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up toolchain
+        run: |
+          rustup target add aarch64-apple-darwin
+          brew install xcodegen
+
+      - name: Tests
+        env:
+          # The runner has no usable login keychain. xcodebuild only passes
+          # TEST_RUNNER_-prefixed variables on to the test process.
+          TEST_RUNNER_CARGO_SKIP_KEYCHAIN_TESTS: '1'
+        run: |
+          cd macos
+          xcodegen
+          xcodebuild test -scheme Cargo \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build
+
+      - name: Build release ZIP
+        run: scripts/mac-build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: dist/*.zip
+          retention-days: 14
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Notes: the newest <release> of the metainfo
+          python3 - > release-notes.md <<'PYEOF'
+          import xml.etree.ElementTree as ET
+          release = ET.parse("data/me.rueegger.cargo.metainfo.xml.in").find(".//releases/release")
+          for el in release.find("description"):
+              if el.tag == "p":
+                  print("".join(el.itertext()).strip() + "\n")
+              elif el.tag in ("ul", "ol"):
+                  for li in el:
+                      print("- " + "".join(li.itertext()).strip())
+                  print()
+          PYEOF
+          gh release view "$TAG" \
+            || gh release create "$TAG" --draft --title "Cargo ${TAG#v}" --notes-file release-notes.md
+          gh release upload "$TAG" dist/*.zip --clobber
+
   publish:
     name: Publish
     needs: [test, build]

@@ -423,6 +423,7 @@
         <p class="tagline" data-i18n="tagline"></p>
         <div class="hero-buttons">
             <a href="#install" class="btn btn-primary" data-i18n="installBtn"></a>
+            <a href="https://github.com/srueegger/me.rueegger.cargo/releases" class="btn btn-secondary" data-i18n="macBtn"></a>
             <a href="https://github.com/srueegger/me.rueegger.cargo" class="btn btn-secondary">GitHub</a>
         </div>
         <div class="hero-screenshot">
@@ -534,6 +535,27 @@
                 </li>
             </ol>
         </div>
+
+        <h2 class="section-title" data-i18n="macTitle"></h2>
+        <p class="section-subtitle" data-i18n="macSubtitle"></p>
+        <div class="install-card">
+            <ol class="install-steps">
+                <li>
+                    <p data-i18n="macStep1"></p>
+                    <p><a href="https://github.com/srueegger/me.rueegger.cargo/releases" data-i18n="macDownload"></a></p>
+                </li>
+                <li>
+                    <p data-i18n="macStep2"></p>
+                </li>
+                <li>
+                    <p data-i18n="macStep3"></p>
+                    <div class="code-block">
+                        <pre><code>xattr -dr com.apple.quarantine /Applications/Cargo.app</code></pre>
+                        <div class="copy-bar"><button class="copy-btn" onclick="copy(this)" data-i18n="copy"></button></div>
+                    </div>
+                </li>
+            </ol>
+        </div>
     </section>
 
     <!-- ── Footer ────────────────────────────────── -->
@@ -551,6 +573,7 @@
             de: {
                 tagline: 'Ein Zwei-Fenster-Dateiübertragungs-Tool für GNOME. Verbinde dich mit FTP, FTPS und SFTP Servern.',
                 installBtn: 'Installieren',
+                macBtn: 'macOS (Alpha)',
                 featuresTitle: 'Features',
                 featuresSubtitle: 'Alles was du für Dateiübertragungen brauchst.',
                 feat1Title: 'Zwei-Fenster-Ansicht',
@@ -560,7 +583,7 @@
                 feat3Title: 'Seitenverwaltung',
                 feat3Desc: 'Serververbindungen speichern und organisieren. Passwort, SSH-Schlüssel oder SSH-Agent Authentifizierung.',
                 feat4Title: 'Übertragungswarteschlange',
-                feat4Desc: 'Visuelle Fortschrittsanzeige mit individueller Steuerung pro Übertragung.',
+                feat4Desc: 'Visuelle Fortschrittsanzeige für jede Übertragung in der Warteschlange.',
                 feat5Title: 'Konfliktbehandlung',
                 feat5Desc: 'Bei bestehenden Dateien wählen: Überschreiben, Überspringen, Umbenennen — oder auf die ganze Warteschlange anwenden.',
                 feat6Title: 'GNOME Integration',
@@ -573,6 +596,12 @@
                 ss2Desc: 'Wenn eine Datei am Zielort existiert, stehen verschiedene Optionen zur Verfügung — auch für die gesamte Warteschlange.',
                 installTitle: 'Installation',
                 installSubtitle: 'Cargo ist als Flatpak verfügbar.',
+                macTitle: 'macOS (Alpha)',
+                macSubtitle: 'Die native Mac-App für Apple Silicon (macOS 15 oder neuer) ist eine Alpha-Version und nicht notarisiert.',
+                macStep1: 'ZIP-Datei laden, entpacken und Cargo.app in den Ordner „Programme“ ziehen',
+                macDownload: 'Zu den Releases',
+                macStep2: 'Beim ersten Start meldet macOS eine Sperre. Öffnen Sie die Systemeinstellungen, dann „Datenschutz & Sicherheit“, und klicken Sie bei der Meldung zu Cargo auf „Trotzdem öffnen“.',
+                macStep3: 'Alternativ entfernen Sie die Quarantäne-Markierung im Terminal',
                 step1: 'Repository hinzufügen',
                 step2: 'Cargo installieren',
                 step3: 'Starten',
@@ -582,6 +611,7 @@
             en: {
                 tagline: 'A dual-pane file transfer application for GNOME. Connect to FTP, FTPS, and SFTP servers.',
                 installBtn: 'Install',
+                macBtn: 'macOS (Alpha)',
                 featuresTitle: 'Features',
                 featuresSubtitle: 'Everything you need for file transfers.',
                 feat1Title: 'Dual-Pane Browser',
@@ -591,7 +621,7 @@
                 feat3Title: 'Site Manager',
                 feat3Desc: 'Save and organize server connections. Password, SSH key, or SSH agent authentication.',
                 feat4Title: 'Transfer Queue',
-                feat4Desc: 'Visual progress tracking with individual controls per transfer.',
+                feat4Desc: 'Visual progress tracking for every transfer in the queue.',
                 feat5Title: 'Conflict Handling',
                 feat5Desc: 'When files already exist, choose to overwrite, skip, or rename — or apply a rule to the entire queue.',
                 feat6Title: 'GNOME Integration',
@@ -604,6 +634,12 @@
                 ss2Desc: 'When a file exists at the destination, choose from multiple options — apply to the entire queue if needed.',
                 installTitle: 'Installation',
                 installSubtitle: 'Cargo is available as a Flatpak.',
+                macTitle: 'macOS (Alpha)',
+                macSubtitle: 'The native Mac app for Apple Silicon (macOS 15 or newer) is an alpha and not notarized.',
+                macStep1: 'Download the ZIP, unzip it and drag Cargo.app to the Applications folder',
+                macDownload: 'Go to the releases',
+                macStep2: 'On first launch macOS blocks the app. Open System Settings, then Privacy & Security, and click “Open Anyway” next to the message about Cargo.',
+                macStep3: 'Alternatively, remove the quarantine flag in the Terminal',
                 step1: 'Add the repository',
                 step2: 'Install Cargo',
                 step3: 'Launch',

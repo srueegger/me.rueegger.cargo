@@ -1,6 +1,7 @@
 # Cargo
 
 A dual-pane file transfer application for GNOME, built with GTK4 and libadwaita.
+A native macOS app (alpha) is available as well, see [macOS (Alpha)](#macos-alpha).
 
 ## Screenshots
 
@@ -32,7 +33,7 @@ When a file already exists at the destination, choose how to handle conflicts �
 - **SFTP support** — Secure file transfer over SSH with key, password, or agent authentication
 - **Site Manager** — Save and organize your server connections
 - **Quick Connect Sidebar** — One-click access to saved connections with protocol indicators
-- **Transfer Queue** — Visual progress with pause, resume, and cancel controls per transfer
+- **Transfer Queue** — Visual progress for every queued transfer
 - **Synchronized Navigation** — Optionally keep both panels in sync when changing directories
 - **GNOME Integration** — Follows GNOME Human Interface Guidelines with native libadwaita look
 
@@ -49,6 +50,26 @@ flatpak install rueegger-dev me.rueegger.cargo
 ```
 
 Builds are available for x86_64 and ARM (aarch64) and use the GNOME 51 runtime.
+
+### macOS (Alpha)
+
+A native macOS app (SwiftUI, Apple Silicon, macOS 15 or newer) shares the
+FTP/FTPS/SFTP core with the GNOME app. It is an alpha and not notarized.
+
+1. Download `Cargo-<version>-macos-arm64.zip` from the
+   [Releases page](https://github.com/srueegger/me.rueegger.cargo/releases),
+   unzip it and move `Cargo.app` to `/Applications`.
+2. The first launch is blocked by Gatekeeper because the app is only
+   ad-hoc signed. Open **System Settings → Privacy & Security**, scroll to
+   the message about Cargo and click **Open Anyway**.
+3. Alternatively, remove the quarantine flag in the Terminal:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Cargo.app
+```
+
+To build it yourself, run `scripts/mac-setup.sh` once (Rust, xcodegen), then
+`scripts/mac-build.sh`. The ZIP ends up in `dist/`.
 
 ### Building from Source
 
@@ -87,6 +108,8 @@ The code is a Cargo workspace:
 - `core/` (`cargo-core`): FTP, FTPS and SFTP, connections, saved sites and
   transfer decisions. It has no GTK or GNOME dependencies.
 - `src/` (`cargo-app`): the GNOME app built with GTK 4 and libadwaita.
+- `ffi/` (`cargo-ffi`): UniFFI bindings of the core for Swift.
+- `macos/`: the native macOS app (SwiftUI), project generated with XcodeGen.
 
 ### Releasing a New Version
 
@@ -100,9 +123,10 @@ Use the release script to bump the version across all project files:
 ```
 
 This updates `Cargo.toml`, `Cargo.lock`, `meson.build`, the translation files,
-and adds a changelog entry to the AppStream metainfo. Pushing a `v51.1` tag
-builds, signs and publishes the Flatpak for x86_64 and aarch64 through
-GitHub Actions. See [TECSTUFF.md](TECSTUFF.md) for the full release flow.
+`macos/project.yml` (version and build number), and adds a changelog entry to
+the AppStream metainfo. Pushing a `v51.1` tag builds, signs and publishes the
+Flatpak for x86_64 and aarch64 through GitHub Actions. The same run builds
+the macOS ZIP and attaches it to a draft GitHub release. See [TECSTUFF.md](TECSTUFF.md) for the full release flow.
 
 ## Acknowledgments
 

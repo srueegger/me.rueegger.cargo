@@ -38,3 +38,6 @@ _flatpak/
 macos/Generated/
 macos/*.xcodeproj/
 macos/build/
+
+# macOS release ZIPs (scripts/mac-build.sh)
+/dist/

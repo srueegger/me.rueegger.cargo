@@ -9,6 +9,8 @@ set -euo pipefail
 # (51 = GNOME 51) and MINOR counts releases within that cycle. Cargo.toml
 # needs three components, so it gets MAJOR.MINOR.0.
 #
+# Also bumps the macOS app in macos/project.yml.
+#
 # Runs on the macOS host (only python3 is needed). All edits are done by
 # Python: 'sed -i' differs between GNU and BSD/macOS and fails on the
 # repository mount inside the Multipass VM.
@@ -101,6 +103,17 @@ for package in ("cargo-app", "cargo-core", "cargo-ffi"):
     if count != 1:
         sys.exit(f"Error: {package} package not found in Cargo.lock")
 write("Cargo.lock", lock)
+
+# macOS app: marketing version (shown in the About panel, so MAJOR.MINOR)
+# and a build number that grows with every release.
+path = "macos/project.yml"
+content = read(path)
+build = re.search(r'^(\s*CURRENT_PROJECT_VERSION: ")([0-9]+)(")', content, flags=re.MULTILINE)
+if not build:
+    sys.exit(f"Error: CURRENT_PROJECT_VERSION not found in {path}")
+content = content[:build.start(2)] + str(int(build.group(2)) + 1) + content[build.end(2):]
+write(path, content)
+replace_once(path, r'^(\s*MARKETING_VERSION: )"[^"]*"', rf'\g<1>"{version}"')
 
 # metainfo.xml.in - prepend a new release; never touch older entries
 path = "data/me.rueegger.cargo.metainfo.xml.in"

@@ -5,9 +5,14 @@ the ones that matter before running anything.
 
 ## Environment
 - Development host: macOS (Apple Silicon)
-- **Nothing is built on the host.** There is no Rust, Meson or flatpak-builder
-  on the Mac. Builds run in the Multipass VM `cargo-dev` (Ubuntu 26.10,
-  GNOME 51: GTK 4.24, libadwaita 1.10) through `scripts/vm-*.sh`.
+- **The GNOME app is not built on the host.** There is no Meson or
+  flatpak-builder on the Mac. Linux builds run in the Multipass VM
+  `cargo-dev` (Ubuntu 26.10, GNOME 51: GTK 4.24, libadwaita 1.10) through
+  `scripts/vm-*.sh`.
+- **The macOS app is built on the host** (Xcode, Rust via Homebrew rustup,
+  xcodegen): `scripts/mac-setup.sh` once, `scripts/mac-build-core.sh` (core
+  and Swift bindings), `scripts/mac-build.sh` (release ZIP in `dist/`). Tests:
+  `cd macos && xcodegen && TEST_RUNNER_CARGO_SKIP_KEYCHAIN_TESTS=1 xcodebuild test -scheme Cargo -destination 'platform=macOS,arch=arm64' -derivedDataPath build`
 - The repo is mounted at `/home/ubuntu/cargo`. Build dirs stay in the VM's own
   home (`~/build`, `~/build-release`, `~/flatpak`); `sed -i` fails on the mount.
 - The VM has no graphical session: UI checks run under
@@ -28,6 +33,8 @@ the ones that matter before running anything.
   check this with `cargo tree`.
 - Still GTK-bound in the app: keyring and all UI. `src/transfer/queue.rs`
   only mirrors the core queue's events into GTK.
+- `ffi/` (`cargo-ffi`, UniFFI) wraps the core for the SwiftUI app in `macos/`
+  (XcodeGen `project.yml`, generated bindings in `macos/Generated`, ignored)
 - Core tests use `MemoryProtocol` (`core/src/testing.rs`), an in-memory
   server, via `ConnectionHandle::from_protocol`
 
@@ -49,7 +56,8 @@ the ones that matter before running anything.
   MINOR = releases within that cycle. Releases before were 0.x.
 - `Cargo.toml` carries `MAJOR.MINOR.0`; the About dialog strips the `.0`
 - Version bump: `scripts/release.sh X.Y "changelog"` (Python, runs on the
-  host; updates Cargo.toml, Cargo.lock, meson.build, po files, metainfo)
+  host; updates Cargo.toml, Cargo.lock, meson.build, po files, metainfo and
+  `macos/project.yml`: `MARKETING_VERSION` X.Y, `CURRENT_PROJECT_VERSION` +1)
 - Release branches are named `release-X.Y`, tags `vX.Y`
 
 ## Testing
@@ -64,8 +72,10 @@ the ones that matter before running anything.
 - Known gap: SFTP accepts every host key (`check_server_key` is a TODO)
 
 ## Distribution
-- **Flatpak is the only distribution method**, repository
+- **Flatpak is the only distribution method for Linux**, repository
   `https://flatpak.rueegger.dev` (shared with Boot Mate)
+- The macOS app (alpha, ad-hoc signed, not notarized) is a ZIP attached to
+  the GitHub release by the `macos` job in the same workflow
 - Publishing is done by GitHub Actions on a `v*` tag, gated by the
   environment `flatpak-publish` (required reviewer)
 - Never read, print or pipe the GPG signing key or SSH deploy keys in this
