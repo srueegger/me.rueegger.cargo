@@ -15,7 +15,7 @@ use tokio::sync::Mutex as TokioMutex;
 use crate::protocol::{self, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry};
 
 /// Global tokio runtime shared across all connections and transfer queues.
-pub(crate) fn runtime() -> &'static Runtime {
+pub fn runtime() -> &'static Runtime {
     static RT: OnceLock<Runtime> = OnceLock::new();
     RT.get_or_init(|| Runtime::new().expect("Failed to create tokio runtime"))
 }

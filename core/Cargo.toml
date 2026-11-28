@@ -8,6 +8,10 @@ description = "Toolkit-independent core of Cargo: FTP/FTPS/SFTP protocols, conne
 
 # No GTK or GLib dependencies here: the core is shared with other frontends.
 
+[features]
+# Exposes `testing::MemoryProtocol`, an in-memory server, to other crates' tests.
+test-support = []
+
 [dependencies]
 # Protocol layer
 suppaftp = { version = "13.1", features = ["tokio-rustls-aws-lc-rs"] }

@@ -1,0 +1,266 @@
+// Cargo - A dual-pane file transfer application for GNOME
+// Copyright (C) 2026 Samuel Rüegger
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+
+//! The transfer queue and the traits the Swift side implements for it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use cargo_core::transfer::{
+    ConflictAction, ConflictResolution, ConflictResolver, Direction, QueueSummary, Selection,
+    Status, TransferId, TransferInfo, TransferObserver, TransferQueue, TransferRequest,
+};
+
+use crate::FfiConnection;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDirection {
+    Upload,
+    Download,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiStatus {
+    Queued,
+    Active,
+    Completed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiConflictAction {
+    Overwrite,
+    OverwriteIfSizeDiffers,
+    OverwriteIfNewer,
+    Skip,
+    Rename,
+}
+
+/// One selected entry in a file list, before folders are expanded.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiSelection {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// One file to transfer.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiTransferRequest {
+    pub filename: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub direction: FfiDirection,
+}
+
+/// The last completed transfer of a round.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiCompletedTransfer {
+    pub filename: String,
+    pub direction: FfiDirection,
+}
+
+/// What a finished round achieved, mirroring [`QueueSummary`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiSummary {
+    pub uploads_completed: u32,
+    pub downloads_completed: u32,
+    pub failed: u32,
+    pub last_completed: Option<FfiCompletedTransfer>,
+}
+
+/// The user's answer when a destination already exists.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiConflictAnswer {
+    pub action: FfiConflictAction,
+    /// Use this answer for the rest of the current round.
+    pub apply_to_queue: bool,
+}
+
+/// Receives everything the queue does, like [`TransferObserver`].
+///
+/// Called on a tokio thread, partly while the queue's lock is held: return
+/// quickly, do not call back into the queue, hop to the main actor yourself.
+#[uniffi::export(with_foreign)]
+pub trait FfiTransferObserver: Send + Sync {
+    /// A new item was queued (its status is `Queued`).
+    fn item_added(&self, id: u64, request: FfiTransferRequest);
+    fn status_changed(&self, id: u64, status: FfiStatus, error: Option<String>);
+    fn progress(&self, id: u64, bytes_transferred: u64, total_bytes: Option<u64>);
+    /// No queued item is left. `summary` covers only this round.
+    fn queue_drained(&self, summary: FfiSummary);
+}
+
+/// Asks what to do with an existing destination, like [`ConflictResolver`].
+#[uniffi::export(with_foreign)]
+#[async_trait::async_trait]
+pub trait FfiConflictResolver: Send + Sync {
+    /// `None` (dialog closed) skips the file and is not remembered.
+    async fn resolve(&self, filename: String) -> Option<FfiConflictAnswer>;
+}
+
+/// Sequential transfer queue for one connection.
+#[derive(uniffi::Object)]
+pub struct FfiTransferQueue {
+    queue: Arc<TransferQueue>,
+}
+
+#[uniffi::export]
+impl FfiTransferQueue {
+    #[uniffi::constructor]
+    pub fn new(
+        connection: Arc<FfiConnection>,
+        observer: Arc<dyn FfiTransferObserver>,
+        resolver: Arc<dyn FfiConflictResolver>,
+    ) -> Arc<Self> {
+        let queue = TransferQueue::new(
+            connection.handle().clone(),
+            Arc::new(ObserverBridge(observer)),
+            Arc::new(ResolverBridge(resolver)),
+        );
+        Arc::new(Self { queue })
+    }
+
+    /// Append `requests` and start working if idle.
+    pub fn enqueue(&self, requests: Vec<FfiTransferRequest>) -> Vec<u64> {
+        ids(self.queue.enqueue(requests.into_iter().map(Into::into).collect()))
+    }
+
+    /// Insert `requests` before the first waiting item.
+    pub fn enqueue_front(&self, requests: Vec<FfiTransferRequest>) -> Vec<u64> {
+        ids(self.queue.enqueue_front(requests.into_iter().map(Into::into).collect()))
+    }
+
+    /// Remove completed, failed and skipped items; returns their ids.
+    pub fn clear_finished(&self) -> Vec<u64> {
+        ids(self.queue.clear_finished())
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.queue.is_running()
+    }
+}
+
+fn ids(ids: Vec<TransferId>) -> Vec<u64> {
+    ids.into_iter().map(|id| id.0).collect()
+}
+
+struct ObserverBridge(Arc<dyn FfiTransferObserver>);
+
+impl TransferObserver for ObserverBridge {
+    fn item_added(&self, info: TransferInfo) {
+        self.0.item_added(info.id.0, info.request.into());
+    }
+    fn status_changed(&self, id: TransferId, status: Status, error: Option<String>) {
+        self.0.status_changed(id.0, status.into(), error);
+    }
+    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>) {
+        self.0.progress(id.0, bytes_transferred, total_bytes);
+    }
+    fn queue_drained(&self, summary: QueueSummary) {
+        self.0.queue_drained(summary.into());
+    }
+}
+
+struct ResolverBridge(Arc<dyn FfiConflictResolver>);
+
+#[async_trait::async_trait]
+impl ConflictResolver for ResolverBridge {
+    async fn resolve(&self, filename: &str) -> Option<ConflictResolution> {
+        self.0.resolve(filename.to_string()).await.map(Into::into)
+    }
+}
+
+impl From<Direction> for FfiDirection {
+    fn from(d: Direction) -> Self {
+        match d {
+            Direction::Upload => Self::Upload,
+            Direction::Download => Self::Download,
+        }
+    }
+}
+
+impl From<FfiDirection> for Direction {
+    fn from(d: FfiDirection) -> Self {
+        match d {
+            FfiDirection::Upload => Self::Upload,
+            FfiDirection::Download => Self::Download,
+        }
+    }
+}
+
+impl From<Status> for FfiStatus {
+    fn from(s: Status) -> Self {
+        match s {
+            Status::Queued => Self::Queued,
+            Status::Active => Self::Active,
+            Status::Completed => Self::Completed,
+            Status::Failed => Self::Failed,
+            Status::Skipped => Self::Skipped,
+        }
+    }
+}
+
+impl From<FfiConflictAction> for ConflictAction {
+    fn from(a: FfiConflictAction) -> Self {
+        match a {
+            FfiConflictAction::Overwrite => Self::Overwrite,
+            FfiConflictAction::OverwriteIfSizeDiffers => Self::OverwriteIfSizeDiffers,
+            FfiConflictAction::OverwriteIfNewer => Self::OverwriteIfNewer,
+            FfiConflictAction::Skip => Self::Skip,
+            FfiConflictAction::Rename => Self::Rename,
+        }
+    }
+}
+
+impl From<FfiConflictAnswer> for ConflictResolution {
+    fn from(a: FfiConflictAnswer) -> Self {
+        Self { action: a.action.into(), apply_to_queue: a.apply_to_queue }
+    }
+}
+
+impl From<FfiSelection> for Selection {
+    fn from(s: FfiSelection) -> Self {
+        Self { name: s.name, is_dir: s.is_dir }
+    }
+}
+
+impl From<TransferRequest> for FfiTransferRequest {
+    fn from(r: TransferRequest) -> Self {
+        Self {
+            filename: r.filename,
+            local_path: r.local_path.display().to_string(),
+            remote_path: r.remote_path,
+            direction: r.direction.into(),
+        }
+    }
+}
+
+impl From<FfiTransferRequest> for TransferRequest {
+    fn from(r: FfiTransferRequest) -> Self {
+        Self {
+            filename: r.filename,
+            local_path: PathBuf::from(r.local_path),
+            remote_path: r.remote_path,
+            direction: r.direction.into(),
+        }
+    }
+}
+
+impl From<QueueSummary> for FfiSummary {
+    fn from(s: QueueSummary) -> Self {
+        Self {
+            uploads_completed: s.uploads_completed,
+            downloads_completed: s.downloads_completed,
+            failed: s.failed,
+            last_completed: s
+                .last_completed
+                .map(|(filename, direction)| FfiCompletedTransfer { filename, direction: direction.into() }),
+        }
+    }
+}

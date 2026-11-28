@@ -34,7 +34,7 @@ struct State {
 /// In-memory server. Clones share the same state, so a test can keep one
 /// handle while another one sits inside a `ConnectionHandle`.
 #[derive(Clone)]
-pub(crate) struct MemoryProtocol {
+pub struct MemoryProtocol {
     state: Arc<Mutex<State>>,
 }
 
@@ -54,18 +54,18 @@ fn now() -> i64 {
 }
 
 impl MemoryProtocol {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let mut state = State::default();
         state.nodes.insert("/".into(), Node::Dir);
         Self { state: Arc::new(Mutex::new(state)) }
     }
 
-    pub(crate) fn with_dir(self, path: &str) -> Self {
+    pub fn with_dir(self, path: &str) -> Self {
         self.state.lock().unwrap().nodes.insert(path.into(), Node::Dir);
         self
     }
 
-    pub(crate) fn with_file(self, path: &str, data: &[u8], mtime: i64) -> Self {
+    pub fn with_file(self, path: &str, data: &[u8], mtime: i64) -> Self {
         self.state.lock().unwrap().nodes.insert(
             path.into(),
             Node::File { data: data.to_vec(), mtime, mode: 0o644 },
@@ -73,22 +73,22 @@ impl MemoryProtocol {
         self
     }
 
-    pub(crate) fn handle(&self) -> MemoryProtocol {
+    pub fn handle(&self) -> MemoryProtocol {
         self.clone()
     }
 
-    pub(crate) fn file(&self, path: &str) -> Option<Vec<u8>> {
+    pub fn file(&self, path: &str) -> Option<Vec<u8>> {
         match self.state.lock().unwrap().nodes.get(path) {
             Some(Node::File { data, .. }) => Some(data.clone()),
             _ => None,
         }
     }
 
-    pub(crate) fn is_dir(&self, path: &str) -> bool {
+    pub fn is_dir(&self, path: &str) -> bool {
         matches!(self.state.lock().unwrap().nodes.get(path), Some(Node::Dir))
     }
 
-    pub(crate) fn set_offline(&self, offline: bool) {
+    pub fn set_offline(&self, offline: bool) {
         self.state.lock().unwrap().offline = offline;
     }
 
