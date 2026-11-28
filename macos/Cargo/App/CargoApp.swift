@@ -13,6 +13,11 @@ import UserNotifications
 struct CargoApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
+    init() {
+        // Before AppKit builds the menus
+        HelpMenu.hideFeedbackItem()
+    }
+
     var body: some Scene {
         Window("Cargo", id: "main") {
             MainView(model: delegate.model)
@@ -25,6 +30,19 @@ struct CargoApp: App {
             ShortcutsWindow()
         }
         .windowResizability(.contentSize)
+    }
+}
+
+/// The Help menu holds only Keyboard Shortcuts (`CargoCommands`).
+enum HelpMenu {
+    /// AppKit adds "Send Cargo Feedback to Apple" while `NSShowFeedbackMenu`
+    /// is on; macOS seed builds turn it on in the global domain, which wins
+    /// over registered defaults. The argument domain wins over that, and is
+    /// not written to disk.
+    static func hideFeedbackItem(_ defaults: UserDefaults = .standard) {
+        var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments["NSShowFeedbackMenu"] = false
+        defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
     }
 }
 
