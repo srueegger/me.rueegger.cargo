@@ -27,19 +27,35 @@ The Rust code is a Cargo workspace with two packages:
   - `sites.rs`: `SiteProfile` / `SiteStore` (`sites.json`); the default
     location comes from `dirs::data_dir()`, which matches GLib's
     `user_data_dir()` on Linux and inside the Flatpak
-  - `transfer/`: what to do when a destination exists (`ConflictAction`,
+  - `transfer/`: the transfer queue (`TransferQueue`, one per connection),
+    expanding selected folders into single-file transfers (`expand`) and
+    the decisions for existing destinations (`ConflictAction`,
     `should_transfer`, rename scheme)
+  - `local.rs`: reading local directories in the same shape as remote ones
   - `format.rs`: human-readable sizes
 - **`cargo-app`** (repo root, `src/`): the GNOME app. UI, dialogs, the
-  transfer queue (`gio::ListStore` of GObject items), the keyring
-  (libsecret) and gettext stay here.
+  keyring (libsecret) and gettext stay here. `src/transfer/queue.rs`
+  mirrors the core queue into a `gio::ListStore` of GObject items.
 
 CI and `scripts/vm-test.sh` fail if `cargo-core` gains a dependency on a
 GNOME library. Both packages share the workspace version.
 
-Not yet in the core: the transfer queue orchestration (`src/transfer/queue.rs`)
-is tied to `gio::ListStore`, GObject items, the overwrite dialog and the file
-panels. Moving it needs an event interface between core and frontend.
+### Transfer Queue
+
+`cargo_core::transfer::TransferQueue` runs transfers one after another on
+the core's tokio runtime. Frontends plug in two traits:
+
+- `TransferObserver`: `item_added`, `status_changed`, `progress`,
+  `queue_drained` (with a `QueueSummary` for the notification). Called on a
+  tokio thread; the GTK app forwards the events over an `async-channel` to
+  the main loop.
+- `ConflictResolver`: asked when a destination exists; `None` (dialog
+  closed) skips. An answer with "apply to queue" holds until the queue is
+  drained.
+
+The GTK app reloads the destination panel after each completed or failed
+transfer. Remote listings carry a load generation so that only the newest
+of several overlapping reloads fills the list.
 
 ### Build System
 
@@ -298,7 +314,8 @@ me.rueegger.cargo/
 │       ├── connection.rs   # ConnectionHandle (tokio ↔ frontend bridge)
 │       ├── sites.rs        # Site profile persistence (sites.json)
 │       ├── format.rs       # format_size
-│       ├── transfer/       # Conflict decisions for existing destinations
+│       ├── local.rs        # Local directory listing
+│       ├── transfer/       # Queue, folder expansion, conflict decisions
 │       └── protocol/       # Protocol trait, FTP/FTPS, SFTP, integration tests
 ├── build.rs                # GResource compilation
 ├── meson.build             # Root Meson config

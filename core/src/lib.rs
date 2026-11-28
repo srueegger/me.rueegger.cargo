@@ -16,7 +16,9 @@
 //!   operations on a shared tokio runtime and hands results back through
 //!   executor-agnostic channels
 //! - [`sites`]: saved site profiles (`sites.json`)
-//! - [`transfer`]: decisions for transfers whose destination already exists
+//! - [`transfer`]: the transfer queue ([`transfer::TransferQueue`]),
+//!   folder expansion and decisions for existing destinations
+//! - [`local`]: local directory listings
 //! - [`format`]: human-readable sizes
 
 pub mod connection;

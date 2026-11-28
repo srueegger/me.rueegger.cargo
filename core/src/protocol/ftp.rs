@@ -82,6 +82,13 @@ macro_rules! ftp_download_impl {
             }
         }
 
+        // tokio writes in the background; without flush the file may still
+        // be incomplete when we report success, and a failed last write
+        // would go unnoticed.
+        tokio::io::AsyncWriteExt::flush(&mut file)
+            .await
+            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
+
         // Send final progress
         if let Some(ref sender) = $progress {
             let _ = sender.try_send(TransferProgress {

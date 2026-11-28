@@ -21,13 +21,15 @@ the ones that matter before running anything.
 
 ## Code Layout
 - Cargo workspace: `cargo-core` in `core/` (protocols, `ConnectionHandle`,
-  site profiles, conflict decisions, `format_size`) and the GNOME app
-  `cargo-app` in `src/`
+  site profiles, transfer queue, folder expansion, local listing, conflict
+  decisions, `format_size`) and the GNOME app `cargo-app` in `src/`
 - `cargo-core` must stay free of GTK, GLib, libsecret and gettext: it is the
   base for a possible native macOS frontend. CI and `scripts/vm-test.sh`
   check this with `cargo tree`.
-- Still GTK-bound in the app: transfer queue (`src/transfer/queue.rs`),
-  keyring, all UI
+- Still GTK-bound in the app: keyring and all UI. `src/transfer/queue.rs`
+  only mirrors the core queue's events into GTK.
+- Core tests use `MemoryProtocol` (`core/src/testing.rs`), an in-memory
+  server, via `ConnectionHandle::from_protocol`
 
 ## Build System
 - Meson + Cargo, Flatpak runtime GNOME 51 (GTK 4.24, libadwaita 1.10)
