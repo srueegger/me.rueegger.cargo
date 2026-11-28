@@ -201,6 +201,16 @@
         }
       }
     },
+    "Close": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schliessen"
+          }
+        }
+      }
+    },
     "Completed": {
       "localizations": {
         "de": {
@@ -1027,6 +1037,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "SSH-Agent"
+          }
+        }
+      }
+    },
+    "Save Password": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passwort speichern"
           }
         }
       }

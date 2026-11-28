@@ -10,17 +10,47 @@ import SwiftUI
 
 @main
 struct CargoApp: App {
+    @State private var model = AppModel()
+
     var body: some Scene {
         Window("Cargo", id: "main") {
-            NavigationSplitView {
-                EmptyView()
-            } detail: {
-                EmptyView()
-            }
+            MainView(model: model)
         }
         .defaultSize(width: 1200, height: 750)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CargoCommands(model: model)
+        }
+    }
+}
+
+struct MainView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarView(model: model)
+                .navigationSplitViewColumnWidth(min: 180, ideal: 220)
+        } detail: {
+            if model.isConnecting {
+                ProgressView("Connecting…")
+            }
+        }
+        .sheet(item: $model.siteManager) { request in
+            SiteManagerView(model: model, request: request)
+        }
+        .sheet(item: $model.passwordPrompt) { site in
+            ConnectSheet(site: site) { secret in
+                Task { await model.connect(site, secret: secret) }
+            }
+        }
+        .alert(
+            model.errorMessage ?? "",
+            isPresented: Binding(
+                get: { model.errorMessage != nil },
+                set: { if !$0 { model.errorMessage = nil } }
+            )
+        ) {
+            Button("OK") {}
         }
     }
 }
