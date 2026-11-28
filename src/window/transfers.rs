@@ -6,7 +6,6 @@ use gettextrs::gettext;
 use cargo_core::transfer::{expand, Direction, Selection};
 
 use crate::transfer::item::*;
-use crate::transfer::queue::TransferQueue;
 
 use super::{CargoWindow, TransferDirection};
 
@@ -176,34 +175,20 @@ impl CargoWindow {
             };
             let requests =
                 expand(&conn, &selection, &local_dir, &remote_dir, core_direction).await;
-            let transfers: Vec<(String, String, String)> = requests
-                .into_iter()
-                .map(|r| (r.filename, r.local_path.display().to_string(), r.remote_path))
-                .collect();
-
-            for (filename, local_path, remote_path) in &transfers {
-                let transfer = match direction {
-                    TransferDirection::Upload => {
-                        TransferItem::new_upload(filename, local_path, remote_path)
-                    }
-                    TransferDirection::Download => {
-                        TransferItem::new_download(filename, local_path, remote_path)
-                    }
-                };
-                imp.transfer_queue.get().unwrap().enqueue(transfer);
-            }
-
-            if !transfers.is_empty() {
+            if !requests.is_empty() {
                 imp.transfer_revealer.set_reveal_child(true);
-                TransferQueue::start_processing(
-                    imp.transfer_queue.get().unwrap(),
-                    &conn,
-                    &imp.left_panel,
-                    &imp.right_panel,
-                    &window,
-                );
+                imp.transfer_queue.get().unwrap().enqueue(requests);
             }
         });
+    }
+
+    /// Reload the panel a finished transfer wrote into.
+    pub(crate) fn reload_after_transfer(&self, direction: u32) {
+        if direction == DIRECTION_UPLOAD {
+            self.imp().right_panel.reload();
+        } else {
+            self.imp().left_panel.reload();
+        }
     }
 
     pub(crate) fn on_upload_clicked(&self) {

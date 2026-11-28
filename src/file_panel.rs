@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib, prelude::*, subclass::prelude::*, CompositeTemplate};
@@ -20,7 +20,7 @@ use crate::file_item::FileItem;
 /// Panel operating mode.
 pub(crate) enum PanelMode {
     Local,
-    Remote(Rc<ConnectionHandle>),
+    Remote(Arc<ConnectionHandle>),
 }
 
 /// Events emitted when a panel navigates, used for synchronized browsing.
@@ -66,6 +66,8 @@ mod imp {
 
         pub current_path: RefCell<PathBuf>,
         pub list_store: OnceCell<gio::ListStore>,
+        /// Bumped on every remote load; only the newest result is shown.
+        pub load_generation: std::cell::Cell<u64>,
         pub settings: OnceCell<gio::Settings>,
 
         // Remote mode state
@@ -374,7 +376,7 @@ impl FilePanel {
 
     /// Switch this panel to remote mode with the given connection.
     /// If `initial_path` is provided, navigate there instead of the connection default.
-    pub fn set_remote_mode(&self, connection: Rc<ConnectionHandle>, initial_path: Option<&str>) {
+    pub fn set_remote_mode(&self, connection: Arc<ConnectionHandle>, initial_path: Option<&str>) {
         let dir = initial_path
             .map(|s| s.to_string())
             .unwrap_or_else(|| connection.current_dir());
@@ -606,6 +608,8 @@ impl FilePanel {
         let show_hidden = imp.settings.get().unwrap().boolean("show-hidden-files");
         let path = path.to_string();
         let panel_weak = self.downgrade();
+        let generation = imp.load_generation.get() + 1;
+        imp.load_generation.set(generation);
 
         glib::spawn_future_local(async move {
             let result = connection.list_dir(&path).await;
@@ -613,6 +617,11 @@ impl FilePanel {
             let Some(panel) = panel_weak.upgrade() else {
                 return;
             };
+            // A newer load started meanwhile (e.g. several transfers finished
+            // at once); its result wins, otherwise entries would be added twice.
+            if panel.imp().load_generation.get() != generation {
+                return;
+            }
             let store = panel.imp().list_store.get().unwrap();
 
             match result {

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gtk::{glib, prelude::*, subclass::prelude::*};
 use libadwaita as adw;
@@ -12,7 +12,7 @@ use cargo_core::sites::SiteProfile;
 use super::CargoWindow;
 
 impl CargoWindow {
-    pub(crate) fn get_connection(&self) -> Option<Rc<ConnectionHandle>> {
+    pub(crate) fn get_connection(&self) -> Option<Arc<ConnectionHandle>> {
         match &*self.imp().right_panel.imp().mode.borrow() {
             PanelMode::Remote(conn) => Some(conn.clone()),
             PanelMode::Local => None,
@@ -20,6 +20,7 @@ impl CargoWindow {
     }
 
     pub(crate) fn disconnect(&self) {
+        self.imp().transfer_queue.get().unwrap().detach();
         self.imp().right_panel.set_local_mode();
         self.set_transfer_buttons_sensitive(false);
         *self.imp().connected_site_id.borrow_mut() = None;
@@ -66,7 +67,8 @@ impl CargoWindow {
                     let Some(window) = window_weak.upgrade() else {
                         return;
                     };
-                    let conn = Rc::new(handle);
+                    let conn = Arc::new(handle);
+                    window.imp().transfer_queue.get().unwrap().attach(conn.clone());
                     window.imp().right_panel.set_remote_mode(
                         conn,
                         remote_dir.as_deref(),

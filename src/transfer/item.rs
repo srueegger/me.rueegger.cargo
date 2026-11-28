@@ -11,6 +11,7 @@ use gtk::{glib, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
 
 use cargo_core::format::format_size;
+use cargo_core::transfer::{Direction, Status, TransferId, TransferRequest};
 
 /// Transfer direction constants.
 pub const DIRECTION_UPLOAD: u32 = 0;
@@ -30,6 +31,9 @@ mod imp {
     #[derive(Properties, Default)]
     #[properties(wrapper_type = super::TransferItem)]
     pub struct TransferItem {
+        #[property(get, set)]
+        transfer_id: Cell<u64>,
+
         #[property(get, set)]
         filename: RefCell<String>,
 
@@ -74,25 +78,18 @@ glib::wrapper! {
 }
 
 impl TransferItem {
-    pub fn new_upload(filename: &str, local_path: &str, remote_path: &str) -> Self {
+    /// Mirror of a transfer in the core queue.
+    pub fn new(id: TransferId, request: &TransferRequest) -> Self {
+        let direction = match request.direction {
+            Direction::Upload => DIRECTION_UPLOAD,
+            Direction::Download => DIRECTION_DOWNLOAD,
+        };
         glib::Object::builder()
-            .property("filename", filename)
-            .property("local-path", local_path)
-            .property("remote-path", remote_path)
-            .property("direction", DIRECTION_UPLOAD)
-            .property("status", STATUS_QUEUED)
-            .property("progress", 0.0f64)
-            .property("bytes-transferred", 0u64)
-            .property("total-bytes", 0u64)
-            .build()
-    }
-
-    pub fn new_download(filename: &str, local_path: &str, remote_path: &str) -> Self {
-        glib::Object::builder()
-            .property("filename", filename)
-            .property("local-path", local_path)
-            .property("remote-path", remote_path)
-            .property("direction", DIRECTION_DOWNLOAD)
+            .property("transfer-id", id.0)
+            .property("filename", &request.filename)
+            .property("local-path", request.local_path.display().to_string())
+            .property("remote-path", &request.remote_path)
+            .property("direction", direction)
             .property("status", STATUS_QUEUED)
             .property("progress", 0.0f64)
             .property("bytes-transferred", 0u64)
@@ -136,3 +133,14 @@ impl TransferItem {
     }
 }
 
+
+/// Map the core's status to the constants the row bindings use.
+pub fn status_from(status: Status) -> u32 {
+    match status {
+        Status::Queued => STATUS_QUEUED,
+        Status::Active => STATUS_ACTIVE,
+        Status::Completed => STATUS_COMPLETED,
+        Status::Failed => STATUS_FAILED,
+        Status::Skipped => STATUS_SKIPPED,
+    }
+}

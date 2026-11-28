@@ -24,7 +24,7 @@ use adw::subclass::prelude::*;
 
 use crate::config::APP_ID;
 use crate::transfer::item::TransferItem;
-use crate::transfer::queue::TransferQueue;
+use crate::transfer::queue::GtkTransferQueue;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct DndPayload {
@@ -85,7 +85,7 @@ mod imp {
         #[template_child]
         pub progress_box: TemplateChild<gtk::Box>,
 
-        pub transfer_queue: OnceCell<Rc<TransferQueue>>,
+        pub transfer_queue: OnceCell<Rc<GtkTransferQueue>>,
         pub syncing: Cell<bool>,
         pub connected_site_id: RefCell<Option<String>>,
         pub left_context_menu: RefCell<Option<gtk::PopoverMenu>>,
@@ -126,10 +126,10 @@ mod imp {
 
         fn constructed(&self) {
             self.parent_constructed();
-            self.transfer_queue
-                .set(Rc::new(TransferQueue::new()))
-                .unwrap();
             let obj = self.obj();
+            self.transfer_queue
+                .set(GtkTransferQueue::new(&obj))
+                .unwrap();
             obj.load_window_state();
             obj.setup_hidden_files_toggle();
             obj.setup_sidebar();

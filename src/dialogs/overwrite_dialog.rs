@@ -11,10 +11,8 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
 
-// The decision logic lives in the core; re-exported for the transfer queue.
-pub use cargo_core::transfer::{
-    local_file_info, remote_file_exists, should_transfer, ConflictAction, ConflictResolution,
-};
+// The decision logic and these types live in the core.
+pub use cargo_core::transfer::{ConflictAction, ConflictResolution};
 
 /// Show an overwrite confirmation dialog for the given filename.
 /// Returns `None` if the dialog was dismissed (treated as Skip).
