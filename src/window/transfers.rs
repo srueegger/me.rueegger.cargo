@@ -78,7 +78,7 @@ impl CargoWindow {
             status_label.set_width_chars(25);
             status_label.set_xalign(1.0);
             status_label.add_css_class("caption");
-            status_label.add_css_class("dim-label");
+            status_label.add_css_class("dimmed");
             row.append(&status_label);
 
             list_item.set_child(Some(&row));

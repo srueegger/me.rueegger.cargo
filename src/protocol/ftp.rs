@@ -90,7 +90,8 @@ macro_rules! ftp_download_impl {
             });
         }
 
-        $ftp.finalize_retr_stream(reader)
+        reader
+            .finish()
             .await
             .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
 
@@ -154,12 +155,33 @@ macro_rules! ftp_upload_impl {
             });
         }
 
-        $ftp.finalize_put_stream(writer)
+        writer
+            .finish()
             .await
             .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
 
         Ok(())
     }};
+}
+
+/// Trust anchors for FTPS: the system certificate store (in the Flatpak the
+/// one shipped with the GNOME runtime). Certificates that fail to parse are
+/// skipped; an empty store makes every FTPS connection fail with
+/// "UnknownIssuer", so that case is logged.
+fn system_root_store() -> suppaftp::tokio_rustls::rustls::RootCertStore {
+    let mut store = suppaftp::tokio_rustls::rustls::RootCertStore::empty();
+    let result = rustls_native_certs::load_native_certs();
+    for error in &result.errors {
+        log::warn!("Loading system certificates: {error}");
+    }
+    let (added, ignored) = store.add_parsable_certificates(result.certs);
+    if ignored > 0 {
+        log::warn!("Ignored {ignored} unparsable system certificates");
+    }
+    if added == 0 {
+        log::error!("No system certificates found; FTPS servers cannot be verified");
+    }
+    store
 }
 
 /// FTP/FTPS protocol implementation using suppaftp.
@@ -195,9 +217,7 @@ impl Protocol for FtpProtocol {
                 .map_err(|e| ProtocolError::ConnectionFailed(e.to_string()))?;
 
             let tls_config = suppaftp::tokio_rustls::rustls::ClientConfig::builder()
-                .with_root_certificates(
-                    suppaftp::tokio_rustls::rustls::RootCertStore::empty(),
-                )
+                .with_root_certificates(system_root_store())
                 .with_no_client_auth();
             let tls_connector =
                 suppaftp::tokio_rustls::TlsConnector::from(Arc::new(tls_config));

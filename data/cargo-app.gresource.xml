@@ -6,6 +6,8 @@
     <file>ui/site_manager_dialog.ui</file>
     <file>ui/shortcuts.ui</file>
     <file>style.css</file>
+    <!-- Untranslated source of the metainfo; read by the About dialog -->
+    <file alias="me.rueegger.cargo.metainfo.xml">me.rueegger.cargo.metainfo.xml.in</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/cargo-ftp-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/cargo-ftps-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/cargo-sftp-symbolic.svg</file>

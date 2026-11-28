@@ -6,9 +6,9 @@
 - **Binary:** `cargo-app`
 - **Display Name:** Cargo
 - **Language:** Rust
-- **GUI Framework:** GTK4 + libadwaita 1.8.x
+- **GUI Framework:** GTK 4.24 + libadwaita 1.10
 - **Build System:** Meson + Cargo
-- **Distribution:** Flatpak (GNOME 49 Runtime)
+- **Distribution:** Flatpak (GNOME 51 Runtime, x86_64 and aarch64)
 - **License:** GPL-2.0-only
 
 ## Architecture
@@ -87,52 +87,79 @@ pub trait Protocol: Send + Sync {
 
 ## Development
 
-### Prerequisites
+Nothing is built on the macOS host: there is no Rust, Meson or flatpak-builder
+there. Builds run in the Multipass VM `cargo-dev` (Ubuntu 26.10, GNOME 51:
+GTK 4.24, libadwaita 1.10). Thin wrapper scripts in `scripts/` run the
+commands inside the VM:
+
+```bash
+scripts/vm-setup.sh                # one-time: create the VM, mount the repo, install the toolchain
+scripts/vm-build.sh                # meson compile (debug), build dir ~/build inside the VM
+scripts/vm-build.sh release        # meson compile (release), build dir ~/build-release inside the VM
+scripts/vm-test.sh                 # cargo test + meson test + metainfo validation
+scripts/vm-sources.sh              # regenerate cargo-sources.json from Cargo.lock
+scripts/vm-protocol-test.sh        # FTP/FTPS/SFTP integration tests against local servers
+scripts/vm-flatpak.sh              # local flatpak-builder test build (state in ~/flatpak inside the VM)
+scripts/vm-update.sh               # apt full-upgrade inside the VM
+scripts/vm-enter.sh                # interactive shell inside the VM
+```
+
+- The repo is mounted at `/home/ubuntu/cargo`. Build directories must stay
+  outside the mount; `sed -i` and other rename-based tools fail on it.
+- The VM has no graphical session. For a UI check run the app under
+  `dbus-run-session -- xvfb-run -a` and take a screenshot.
+- On Apple Silicon the VM is `aarch64`: Flatpaks built there are ARM-only
+  test builds. Published builds come from GitHub Actions (see below).
+- Create the VM with `multipass launch` first and mount afterwards
+  (`vm-setup.sh` does this): `multipass launch --mount` crashed multipassd
+  on macOS.
+
+### Prerequisites (for builds outside the VM)
 
 - Rust stable toolchain
 - Meson >= 1.1
-- GTK4 development libraries >= 4.20
-- libadwaita development libraries >= 1.8
+- GTK4 development libraries >= 4.24
+- libadwaita development libraries >= 1.10
+- libsecret development libraries >= 0.20
 - gettext tools
 
-### Building
+### cargo-sources.json
+
+The Flatpak builds offline from `cargo-sources.json`, which lists every crate
+in `Cargo.lock`. The file is committed. After every change to `Cargo.lock`:
 
 ```bash
-# Debug build
-meson setup build
-meson compile -C build
-
-# Release build
-meson setup build-release -Dprofile=release
-meson compile -C build-release
+scripts/vm-sources.sh
 ```
 
-### Running
+`flatpak-cargo-generator.py` is a copy of
+[flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools)
+(`cargo/`); it needs `python3-aiohttp` and `python3-tomlkit` (installed in
+the VM).
 
-```bash
-# After meson build (sets up GSchema etc.)
-./build/target/debug/cargo-app
+### Protocol integration tests
 
-# Or via meson
-meson devenv -C build cargo-app
-```
+`src/protocol/tests.rs` exercises the whole `Protocol` trait (connect,
+list, mkdir, upload with progress, download, rename, chmod, delete) for FTP,
+FTPS and SFTP (password and key file), plus rejection of a wrong password.
+The tests are `#[ignore]`d by default. `scripts/vm-protocol-test.sh` sets up
+vsftpd (with a throwaway test CA for FTPS) and OpenSSH in the VM and runs
+them. Run it after every update of `suppaftp`, `russh` or `russh-sftp`.
 
-### Flatpak Build
+### Versioning
 
-```bash
-# Generate cargo-sources.json first
-python3 flatpak-cargo-generator.py Cargo.lock -o cargo-sources.json
+Cargo follows the GNOME version scheme (since 51.0, before that 0.x):
 
-# Build
-flatpak-builder --user --install --force-clean _flatpak me.rueegger.cargo.yml
-
-# Run
-flatpak run me.rueegger.cargo
-```
+- **MAJOR.MINOR**, e.g. 51.0, 51.1
+- MAJOR: GNOME runtime (51 = GNOME 51)
+- MINOR: releases within that GNOME cycle
+- `Cargo.toml` needs three components and carries `MAJOR.MINOR.0`; the
+  About dialog shows `MAJOR.MINOR`.
 
 ### Releasing
 
-Use the release script to bump the version across all files:
+Use the release script to bump the version across all files (runs on the
+macOS host, only needs `python3`):
 
 ```bash
 ./scripts/release.sh <version> "<changelog description>"
@@ -140,21 +167,50 @@ Use the release script to bump the version across all files:
 
 Example:
 ```bash
-./scripts/release.sh 0.5.0 "Add sidebar with quick-connect and refresh button"
+./scripts/release.sh 51.1 "Fix sorting in the transfer queue"
 ```
 
-The script updates: `Cargo.toml`, `meson.build`, `po/en.po`, `po/de.po`,
-and adds a new `<release>` entry to `data/me.rueegger.cargo.metainfo.xml.in`
-with today's date. Review changes with `git diff` before committing.
+The script updates: `Cargo.toml`, `Cargo.lock`, `meson.build`, `po/en.po`,
+`po/de.po`, and adds a new `<release>` entry to
+`data/me.rueegger.cargo.metainfo.xml.in` with today's date. Review changes
+with `git diff` before committing.
 
-### Publishing
+Full release flow:
 
-Use the publish script from the flatpak repository:
+1. `./scripts/release.sh X.Y "..."` on a `release-X.Y` branch
+2. If dependencies changed: `scripts/vm-sources.sh`
+3. `scripts/vm-test.sh`, `scripts/vm-protocol-test.sh` and `scripts/vm-flatpak.sh`
+4. Commit, push, open a pull request; CI must be green
+5. Merge to `main`, then tag and push: `git tag -a vX.Y -m "Release version X.Y" && git push origin vX.Y`
+6. Approve the `flatpak-publish` deployment on the workflow run
+7. Create the GitHub release for the tag
 
-```bash
-cd ~/Projects/flatpak.rueegger.dev
-./publish.sh cargo
-```
+### Publishing (GitHub Actions)
+
+`.github/workflows/flatpak.yml` (same setup as Boot Mate):
+
+- **Every push to `main`/`release-*` and every pull request:** tests in an
+  Ubuntu 26.10 container, Flatpak builds for x86_64 and aarch64 in the
+  `gnome-51` image of flathub-infra. The OSTree build repositories are kept
+  as artifacts for 14 days.
+- **Tags `v*`, or a manual run with "publish" ticked:** additionally fetch
+  the current repository from the server, import and sign both builds,
+  update the metadata and upload to https://flatpak.rueegger.dev.
+
+The publish job runs in the GitHub environment `flatpak-publish` (required
+reviewer) and needs these secrets there:
+
+| Secret | Content |
+|--------|---------|
+| `FLATPAK_GPG_PRIVATE_KEY_B64` | Signing key `A597D880A0505622AA55A6CB0718DBE47E8CA409`, exported and base64-encoded |
+| `FLATPAK_GPG_PASSPHRASE` | Passphrase of the signing key (if any) |
+| `DEPLOY_SSH_KEY` | Private SSH key allowed on `scifitre@rueegger.dev` |
+| `DEPLOY_KNOWN_HOSTS` | `ssh-keyscan -t ed25519 rueegger.dev` |
+
+The server holds the only complete copy of the repository (it also contains
+Boot Mate), so every publish starts from its current state. The old
+`~/Sites/flatpak.rueegger.dev/publish.sh` builds from a local repository
+copy and would delete builds uploaded by CI; do not use it unchanged.
 
 ## GitHub Pages
 
@@ -211,6 +267,12 @@ me.rueegger.cargo/
 ├── meson.build             # Root Meson config
 ├── meson.options           # Build profile option
 ├── me.rueegger.cargo.yml   # Flatpak manifest
+├── cargo-sources.json      # Offline crate sources for the Flatpak (generated)
+├── flatpak-cargo-generator.py
+├── .github/workflows/flatpak.yml  # CI: tests, Flatpak builds, publishing
+├── scripts/
+│   ├── release.sh          # Version bump
+│   └── vm-*.sh             # Multipass build environment (macOS)
 ├── data/
 │   ├── meson.build
 │   ├── cargo-app.gresource.xml
@@ -316,22 +378,28 @@ ensures we get the latest bug fixes, security patches, and performance improveme
 
 Periodically audit `Cargo.toml` and update any outdated dependencies.
 
+Do not run a blanket `cargo update`: russh depends on release candidates of
+the RustCrypto crates (e.g. `rsa 0.10.0-rc.*`), and Cargo treats newer
+release candidates as compatible although they break the build. Update
+specific crates with `cargo update -p <crate>` instead, then run
+`scripts/vm-sources.sh`.
+
 ## Dependencies
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
-| gtk4 | 0.10 | GTK4 Rust bindings |
-| libadwaita | 0.8 | Adwaita widget library (wraps C libadwaita 1.8.x) |
-| glib | 0.21 | GLib Rust bindings |
-| gio | 0.21 | GIO Rust bindings |
-| gettext-rs | 0.7 | Internationalization |
-| suppaftp | 8.0.2 | FTP/FTPS client (with tokio-rustls-aws-lc-rs) |
-| russh | 0.57 | SSH client (pure Rust) |
-| russh-keys | 0.49 | SSH key handling and agent support |
-| russh-sftp | 2.1 | SFTP over SSH |
-| tokio | 1.49 | Async runtime |
+| gtk4 | 0.11 | GTK4 Rust bindings (feature `v4_24`) |
+| libadwaita | 0.9 | Adwaita widget library (feature `v1_10`) |
+| glib | 0.22 | GLib Rust bindings |
+| gio | 0.22 | GIO Rust bindings |
+| gettext-rs | 0.8 | Internationalization |
+| suppaftp | 13.1 | FTP/FTPS client (with tokio-rustls-aws-lc-rs) |
+| rustls-native-certs | 0.8 | System CA store for FTPS certificate verification |
+| russh | 0.65 | SSH client (pure Rust, includes key handling and agent support) |
+| russh-sftp | 4.0 | SFTP over SSH |
+| tokio | 1.54 | Async runtime |
 | async-channel | 2.5 | Cross-thread communication |
 | async-trait | 0.1 | Async trait support |
-| libsecret | 0.8 | GNOME Keyring integration (password storage) |
+| libsecret | 0.9 | GNOME Keyring integration (password storage) |
 | thiserror | 2.0 | Derive macro for error types |
 | log | 0.4 | Logging facade |

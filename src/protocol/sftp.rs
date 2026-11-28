@@ -28,7 +28,7 @@ impl russh::client::Handler for SshHandler {
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &ssh_key::PublicKey,
+        _server_public_key: &PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
         // TODO: Implement known_hosts verification
         Ok(true)
@@ -121,7 +121,7 @@ impl Protocol for SftpProtocol {
                     match session
                         .authenticate_publickey_with(
                             &config.username,
-                            identity,
+                            identity.public_key().into_owned(),
                             hash_alg,
                             &mut agent,
                         )

@@ -9,6 +9,8 @@
 pub mod error;
 pub mod ftp;
 pub mod sftp;
+#[cfg(test)]
+mod tests;
 
 use std::path::Path;
 

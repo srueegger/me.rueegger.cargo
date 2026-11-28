@@ -48,13 +48,15 @@ flatpak remote-add --if-not-exists rueegger-dev https://flatpak.rueegger.dev/rue
 flatpak install rueegger-dev me.rueegger.cargo
 ```
 
+Builds are available for x86_64 and ARM (aarch64) and use the GNOME 51 runtime.
+
 ### Building from Source
 
 Requirements:
 - Rust (stable toolchain)
 - Meson >= 1.1
-- GTK4 >= 4.20
-- libadwaita >= 1.8
+- GTK4 >= 4.24
+- libadwaita >= 1.10
 - libsecret >= 0.20
 - gettext
 
@@ -64,19 +66,35 @@ meson compile -C build
 meson install -C build
 ```
 
+On macOS the project is built in a Multipass VM (Ubuntu 26.10, GNOME 51):
+
+```bash
+scripts/vm-setup.sh            # one-time
+scripts/vm-build.sh
+scripts/vm-test.sh
+scripts/vm-protocol-test.sh    # FTP/FTPS/SFTP tests against local servers in the VM
+scripts/vm-flatpak.sh
+```
+
+Flatpak builds for x86_64 and aarch64 are produced by GitHub Actions.
+
 ## Contributing
 
 ### Releasing a New Version
 
+Cargo follows the GNOME version scheme: `51.0` is the first release for
+GNOME 51, `51.1` the next one in the same cycle.
+
 Use the release script to bump the version across all project files:
 
 ```bash
-./scripts/release.sh <version> "<changelog description>"
+./scripts/release.sh 51.1 "<changelog description>"
 ```
 
-This updates `Cargo.toml`, `meson.build`, translation files, and adds a
-changelog entry to the AppStream metainfo. See [TECSTUFF.md](TECSTUFF.md)
-for full technical documentation.
+This updates `Cargo.toml`, `Cargo.lock`, `meson.build`, the translation files,
+and adds a changelog entry to the AppStream metainfo. Pushing a `v51.1` tag
+builds, signs and publishes the Flatpak for x86_64 and aarch64 through
+GitHub Actions. See [TECSTUFF.md](TECSTUFF.md) for the full release flow.
 
 ## Acknowledgments
 

@@ -77,7 +77,7 @@ mod imp {
         #[template_child]
         pub sidebar_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
-        pub sidebar_list: TemplateChild<gtk::ListBox>,
+        pub sidebar: TemplateChild<adw::Sidebar>,
         #[template_child]
         pub sidebar_separator: TemplateChild<gtk::Separator>,
         #[template_child]
@@ -90,7 +90,8 @@ mod imp {
         pub connected_site_id: RefCell<Option<String>>,
         pub left_context_menu: RefCell<Option<gtk::PopoverMenu>>,
         pub right_context_menu: RefCell<Option<gtk::PopoverMenu>>,
-        pub sidebar_context_menu: RefCell<Option<gtk::PopoverMenu>>,
+        /// Site IDs in the order of the sidebar items (index = item index)
+        pub sidebar_site_ids: RefCell<Vec<String>>,
         pub sidebar_context_site_id: RefCell<Option<String>>,
     }
 
@@ -119,9 +120,6 @@ mod imp {
                 popover.unparent();
             }
             if let Some(popover) = self.right_context_menu.take() {
-                popover.unparent();
-            }
-            if let Some(popover) = self.sidebar_context_menu.take() {
                 popover.unparent();
             }
         }
