@@ -33,4 +33,3 @@ src/*.gresource
 # Flatpak
 .flatpak-builder/
 _flatpak/
-cargo-sources.json
