@@ -148,6 +148,9 @@
 
                     <!-- Dual-pane file browser -->
                     <child>
+                      <!-- No fixed position: GtkPaned splits by the panels' equal
+                           natural widths and, with both children resizable,
+                           grows and shrinks them evenly -->
                       <object class="GtkPaned" id="paned">
                         <property name="orientation">horizontal</property>
                         <property name="shrink-start-child">false</property>

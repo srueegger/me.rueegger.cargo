@@ -134,7 +134,6 @@ mod imp {
             obj.setup_hidden_files_toggle();
             obj.setup_sidebar();
             obj.setup_sidebar_context_menu();
-            obj.setup_paned_position();
             obj.setup_site_manager_action();
             obj.setup_transfer_buttons();
             obj.setup_transfer_queue_ui();
@@ -212,10 +211,6 @@ impl CargoWindow {
         settings
             .bind("show-hidden-files", &*self.imp().hidden_files_button, "active")
             .build();
-    }
-
-    fn setup_paned_position(&self) {
-        self.imp().paned.set_position(600);
     }
 
     pub(crate) fn set_transfer_buttons_sensitive(&self, sensitive: bool) {
