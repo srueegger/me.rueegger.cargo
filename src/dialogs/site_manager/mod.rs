@@ -13,11 +13,11 @@ use gtk::{glib, prelude::*, subclass::prelude::*, CompositeTemplate};
 use libadwaita as adw;
 use adw::prelude::*;
 
-use crate::site_manager::SiteProfile;
+use cargo_core::sites::SiteProfile;
 
 mod imp {
     use super::*;
-    use crate::site_manager::SiteStore;
+    use cargo_core::sites::SiteStore;
     use std::cell::{Cell, RefCell};
 
     #[derive(CompositeTemplate, Default)]

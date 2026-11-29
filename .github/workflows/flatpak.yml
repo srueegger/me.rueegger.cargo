@@ -1,0 +1,337 @@
+name: Flatpak
+
+# - Every push and pull request: run the tests and build the Flatpak for
+#   x86_64 and aarch64.
+# - Tags (v*) and manual runs with "publish" ticked: additionally sign the
+#   builds and upload them to https://flatpak.rueegger.dev.
+
+on:
+  push:
+    branches: [main, 'release-*']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Sign and publish to flatpak.rueegger.dev
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  APP_ID: me.rueegger.cargo
+  MANIFEST: me.rueegger.cargo.yml
+  FLATPAK_BRANCH: stable
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    # Same distribution as the Multipass dev VM (cargo-dev, GNOME 51)
+    container: ubuntu:26.10
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential meson ninja-build pkg-config git \
+            rustc cargo \
+            cmake clang \
+            libgtk-4-dev libadwaita-1-dev libsecret-1-dev \
+            libglib2.0-dev-bin libxml2-utils \
+            gettext desktop-file-utils appstream
+
+      - uses: actions/checkout@v7
+
+      - name: Unit tests
+        # src/config.rs reads these via env!(); normally Meson sets them.
+        env:
+          APP_ID: me.rueegger.cargo
+          GETTEXT_PACKAGE: cargo-app
+          LOCALEDIR: /usr/local/share/locale
+          PKGDATADIR: /usr/local/share/cargo-app
+        run: cargo test --workspace --locked
+
+      # The core is shared with other frontends and must not pull in GTK.
+      - name: Core stays toolkit-independent
+        run: |
+          if cargo tree -p cargo-core -e normal --locked | grep -E -i '\b(glib|gio|gtk4?|libadwaita|libsecret|gettext-rs)\b'; then
+            echo "cargo-core depends on a GNOME library" >&2
+            exit 1
+          fi
+
+      - name: Meson build and tests
+        run: |
+          meson setup build
+          meson compile -C build
+          meson test -C build --print-errorlogs
+          appstreamcli validate --no-net build/data/${APP_ID}.metainfo.xml
+
+  build:
+    name: Build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build Flatpak
+        run: |
+          flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+
+          # The image ships the GNOME SDK and Platform; only the Rust
+          # extension is missing. Install just that instead of using
+          # --install-deps-from: that option also tries to update the
+          # preinstalled SDK, which fails inside the container ("Invalid
+          # cross-device link") and crashes flatpak-builder.
+          runtime_version=$(sed -n "s/^runtime-version: *'\(.*\)'/\1/p" "$MANIFEST")
+          extension_branch=$(flatpak info --show-metadata "org.gnome.Sdk//$runtime_version" \
+            | sed -n '/^\[Extension org.freedesktop.Sdk.Extension\]/,/^\[/s/^version *= *//p')
+          flatpak install -y --noninteractive flathub \
+            "org.freedesktop.Sdk.Extension.rust-stable/${{ matrix.arch }}/$extension_branch"
+
+          flatpak-builder \
+            --arch=${{ matrix.arch }} \
+            --force-clean \
+            --disable-rofiles-fuse \
+            --default-branch="$FLATPAK_BRANCH" \
+            --repo=build-repo \
+            _flatpak \
+            "$MANIFEST"
+
+      # The whole OSTree repository is passed on (not a single-file bundle):
+      # it contains the app together with its .Locale and .Debug extensions.
+      - name: Pack build repository
+        run: tar -cf build-repo-${{ matrix.arch }}.tar build-repo
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-repo-${{ matrix.arch }}
+          path: build-repo-${{ matrix.arch }}.tar
+          retention-days: 14
+
+  macos:
+    name: macOS app
+    # macos-26 ships the Xcode with Swift 6.2 that the app needs
+    # (@concurrent); the default Xcode of macos-15 is too old.
+    runs-on: macos-26
+    # Needed only to attach the ZIP to the GitHub release on tags.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # gh gets its token through GH_TOKEN below
+          persist-credentials: false
+
+      - name: Select newest stable Xcode
+        run: |
+          # Betas and release candidates (Xcode_26.2_beta_3.app,
+          # Xcode_26.1_Release_Candidate.app, Xcode_26.1_RC.app) are skipped
+          xcode="$(ls -d /Applications/Xcode_*.app 2>/dev/null \
+            | grep -viE 'beta|release_candidate|(^|[^a-z])rc([^a-z]|$)' \
+            | sort -V | tail -n 1)"
+          if [ -z "$xcode" ]; then
+            echo "::error::No stable Xcode found in /Applications:" >&2
+            ls -d /Applications/Xcode*.app >&2 || true
+            exit 1
+          fi
+          echo "Using $xcode"
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      - name: Set up toolchain
+        run: |
+          rustup target add aarch64-apple-darwin
+          brew install xcodegen
+
+      - name: Tests
+        env:
+          # The runner has no usable login keychain. xcodebuild only passes
+          # TEST_RUNNER_-prefixed variables on to the test process.
+          TEST_RUNNER_CARGO_SKIP_KEYCHAIN_TESTS: '1'
+          # Shared runners sort slower than a developer Mac
+          TEST_RUNNER_CARGO_SORT_BUDGET_MS: '150'
+        run: |
+          cd macos
+          xcodegen
+          xcodebuild test -scheme Cargo \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build
+
+      - name: Build release ZIP
+        run: scripts/mac-build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: dist/*.zip
+          retention-days: 14
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Notes: the newest <release> of the metainfo, then the Mac app
+          python3 - > release-notes.md <<'PYEOF'
+          import xml.etree.ElementTree as ET
+          release = ET.parse("data/me.rueegger.cargo.metainfo.xml.in").find(".//releases/release")
+          for el in release.find("description"):
+              if el.tag == "p":
+                  print("".join(el.itertext()).strip() + "\n")
+              elif el.tag in ("ul", "ol"):
+                  for li in el:
+                      print("- " + "".join(li.itertext()).strip())
+                  print()
+          print("## macOS Alpha\n")
+          print("This release includes a first alpha of the native macOS app "
+                "(Apple Silicon, macOS 15 or later). It is unsigned (ad-hoc "
+                "signature, not notarized): see the README for how to open it."
+          PYEOF
+          gh release view "$TAG" \
+            || gh release create "$TAG" --draft --title "Cargo ${TAG#v}" --notes-file release-notes.md
+          gh release upload "$TAG" dist/*.zip --clobber
+
+  publish:
+    name: Publish
+    needs: [test, build]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-24.04
+    # Secrets live in this environment; restrict it to tags and add a
+    # required reviewer in the repository settings.
+    environment: flatpak-publish
+    concurrency:
+      group: flatpak-publish
+      cancel-in-progress: false
+    env:
+      GPG_KEY_ID: A597D880A0505622AA55A6CB0718DBE47E8CA409
+      DEPLOY_TARGET: scifitre@rueegger.dev
+      DEPLOY_PATH: public_html/flatpak.rueegger.dev
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak ostree rsync gnupg
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-repo-*
+          merge-multiple: true
+
+      - name: Import signing key
+        env:
+          FLATPAK_GPG_PRIVATE_KEY_B64: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY_B64 }}
+          FLATPAK_GPG_PASSPHRASE: ${{ secrets.FLATPAK_GPG_PASSPHRASE }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          mkdir -m 700 "$GNUPGHOME"
+          echo allow-preset-passphrase > "$GNUPGHOME/gpg-agent.conf"
+          printf '%s' "$FLATPAK_GPG_PRIVATE_KEY_B64" | base64 -d | gpg --batch --import
+          gpg --batch --list-secret-keys "$GPG_KEY_ID" > /dev/null
+          # Only needed if the key is protected by a passphrase
+          if [ -n "$FLATPAK_GPG_PASSPHRASE" ]; then
+            gpg --batch --with-colons --with-keygrip --list-secret-keys "$GPG_KEY_ID" \
+              | awk -F: '$1 == "grp" { print $10 }' \
+              | while read -r keygrip; do
+                  printf '%s' "$FLATPAK_GPG_PASSPHRASE" \
+                    | "$(gpgconf --list-dirs libexecdir)/gpg-preset-passphrase" --preset "$keygrip"
+                done
+          fi
+
+      - name: Set up SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -m 700 -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      # The server holds the only complete copy of the repository (it also
+      # contains other apps), so every publish starts from its current state.
+      - name: Fetch current repository from server
+        run: |
+          mkdir repo
+          rsync -rlpt "$DEPLOY_TARGET:$DEPLOY_PATH/repo/" repo/
+          ostree --repo=repo refs
+
+      - name: Import and sign builds
+        run: |
+          archives=$(find . -name 'build-repo-*.tar' | sort)
+          if [ -z "$archives" ]; then
+            echo "No build artifacts found" >&2
+            exit 1
+          fi
+          for archive in $archives; do
+            rm -rf build-repo
+            tar -xf "$archive"
+            flatpak build-commit-from \
+              --src-repo=build-repo \
+              --gpg-sign="$GPG_KEY_ID" \
+              --gpg-homedir="$GNUPGHOME" \
+              --no-update-summary \
+              repo
+          done
+
+      - name: Update repository metadata
+        run: |
+          flatpak build-update-repo \
+            --gpg-sign="$GPG_KEY_ID" \
+            --gpg-homedir="$GNUPGHOME" \
+            --generate-static-deltas \
+            --prune \
+            --prune-depth=3 \
+            --title="rueegger-dev" \
+            --comment="Flatpak repository by Samuel Rüegger" \
+            --homepage="https://rueegger.me" \
+            --default-branch="$FLATPAK_BRANCH" \
+            repo
+          ostree --repo=repo refs
+
+      # Same order as publish.sh: new objects first, then the refs and
+      # summary that point to them, and only then remove what is unused.
+      - name: Upload
+        run: |
+          rsync -rlpt --ignore-existing \
+            --exclude='tmp/' --exclude='state/' \
+            --include='/objects' --include='/objects/**' \
+            --include='/deltas' --include='/deltas/**' \
+            --include='/config' \
+            --exclude='*' \
+            repo/ "$DEPLOY_TARGET:$DEPLOY_PATH/repo/"
+
+          rsync -rlpt --delete \
+            --exclude='tmp/' --exclude='state/' \
+            --include='/refs' --include='/refs/**' \
+            --include='/summary' --include='/summary.sig' \
+            --include='/summaries' --include='/summaries/**' \
+            --exclude='*' \
+            repo/ "$DEPLOY_TARGET:$DEPLOY_PATH/repo/"
+
+          rsync -rlpt --delete \
+            --exclude='tmp/' --exclude='state/' \
+            repo/ "$DEPLOY_TARGET:$DEPLOY_PATH/repo/"
+
+      - name: Remove key material
+        if: always()
+        run: |
+          gpgconf --kill gpg-agent || true
+          rm -rf "$RUNNER_TEMP/gnupg" ~/.ssh/id_ed25519

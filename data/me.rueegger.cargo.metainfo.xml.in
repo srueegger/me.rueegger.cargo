@@ -26,9 +26,24 @@
 
   <launchable type="desktop-id">me.rueegger.cargo.desktop</launchable>
 
-  <url type="homepage">https://github.com/srueegger/cargo</url>
-  <url type="bugtracker">https://github.com/srueegger/cargo/issues</url>
-  <url type="vcs-browser">https://github.com/srueegger/cargo</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Local and remote files side by side, with the transfer queue</caption>
+      <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-overview-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Site Manager with saved connections</caption>
+      <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-site-manager-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Choosing what happens when a file already exists</caption>
+      <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-conflict-light.png</image>
+    </screenshot>
+  </screenshots>
+
+  <url type="homepage">https://github.com/srueegger/me.rueegger.cargo</url>
+  <url type="bugtracker">https://github.com/srueegger/me.rueegger.cargo/issues</url>
+  <url type="vcs-browser">https://github.com/srueegger/me.rueegger.cargo</url>
 
   <branding>
     <color type="primary" scheme_preference="light">#99c1f1</color>
@@ -38,6 +53,19 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="51.0" date="2026-11-28">
+      <description>
+        <p>Cargo now follows the GNOME version scheme: version 51 is built for GNOME 51.</p>
+        <ul>
+          <li>Uses the GNOME 51 runtime with GTK 4.24 and libadwaita 1.10</li>
+          <li>Available for x86_64 and ARM (aarch64)</li>
+          <li>FTPS: server certificates are now verified against the system certificate store, which makes FTPS connections work</li>
+          <li>Updated FTP and SSH libraries</li>
+          <li>The connection list uses the new libadwaita sidebar and shows a hint when no connections are saved</li>
+          <li>The About dialog shows what is new in this version</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-03-13">
       <description>
         <p>Store passwords securely in the system keyring via libsecret</p>

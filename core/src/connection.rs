@@ -1,0 +1,302 @@
+// Cargo - A dual-pane file transfer application for GNOME
+// Copyright (C) 2026 Samuel Rüegger
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use tokio::runtime::Runtime;
+use tokio::sync::Mutex as TokioMutex;
+
+use crate::protocol::{self, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry};
+
+/// Global tokio runtime shared across all connections and transfer queues.
+pub fn runtime() -> &'static Runtime {
+    static RT: OnceLock<Runtime> = OnceLock::new();
+    RT.get_or_init(|| Runtime::new().expect("Failed to create tokio runtime"))
+}
+
+/// Bridges the async protocol layer (tokio) with a frontend's main loop.
+///
+/// All protocol operations are dispatched to the tokio runtime via `handle.spawn()`
+/// and results are returned via `async_channel`, which is executor-agnostic and
+/// works inside `glib::spawn_future_local()` or any other executor.
+///
+/// The handle is `Send + Sync`; the GTK app holds it as `Rc<ConnectionHandle>`.
+pub struct ConnectionHandle {
+    protocol: Arc<TokioMutex<Box<dyn Protocol>>>,
+    rt_handle: tokio::runtime::Handle,
+    host_label: String,
+    current_dir: Mutex<String>,
+}
+
+impl ConnectionHandle {
+    /// Connect to a remote server. Await it from the frontend's executor.
+    pub async fn connect(config: ConnectionConfig) -> Result<Self, ProtocolError> {
+        let rt = runtime();
+        let handle = rt.handle().clone();
+
+        let host_label = format!("{}@{}:{}", config.username, config.host, config.port);
+
+        // Spawn the connect operation on the tokio runtime
+        let (tx, rx) =
+            async_channel::bounded::<Result<Box<dyn Protocol>, ProtocolError>>(1);
+
+        let config_clone = config.clone();
+        handle.spawn(async move {
+            let mut proto = protocol::create_protocol(config_clone.protocol);
+            let result = proto.connect(&config_clone).await.map(|()| proto);
+            let _ = tx.send(result).await;
+        });
+
+        let proto = rx
+            .recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))??;
+
+        // Get initial working directory
+        let proto_arc = Arc::new(TokioMutex::new(proto));
+        let (dir_tx, dir_rx) =
+            async_channel::bounded::<Result<String, ProtocolError>>(1);
+        let proto_clone = proto_arc.clone();
+        handle.spawn(async move {
+            let p = proto_clone.lock().await;
+            let _ = dir_tx.send(p.get_current_dir().await).await;
+        });
+
+        let initial_dir = dir_rx
+            .recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))??;
+
+        Ok(Self {
+            protocol: proto_arc,
+            rt_handle: handle,
+            host_label,
+            current_dir: Mutex::new(initial_dir),
+        })
+    }
+
+    /// Wrap a protocol that is already connected, e.g. an in-memory server
+    /// in tests or a connection a frontend established itself.
+    pub fn from_protocol(protocol: Box<dyn Protocol>, host_label: String, initial_dir: String) -> Self {
+        Self {
+            protocol: Arc::new(TokioMutex::new(protocol)),
+            rt_handle: runtime().handle().clone(),
+            host_label,
+            current_dir: Mutex::new(initial_dir),
+        }
+    }
+
+    /// List a remote directory.
+    pub async fn list_dir(&self, path: &str) -> Result<Vec<RemoteEntry>, ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        let path = path.to_string();
+
+        self.rt_handle.spawn(async move {
+            let p = proto.lock().await;
+            let _ = tx.send(p.list_dir(&path).await).await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Disconnect from the remote server.
+    pub async fn disconnect(&self) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+
+        self.rt_handle.spawn(async move {
+            let mut p = proto.lock().await;
+            let _ = tx.send(p.disconnect().await).await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Download a file from the remote server.
+    pub async fn download(
+        &self,
+        remote_path: &str,
+        local_path: &Path,
+        progress: Option<ProgressSender>,
+    ) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        let remote_path = remote_path.to_string();
+        let local_path = local_path.to_path_buf();
+
+        self.rt_handle.spawn(async move {
+            let p = proto.lock().await;
+            let _ = tx
+                .send(p.download(&remote_path, &local_path, progress).await)
+                .await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Upload a file to the remote server.
+    pub async fn upload(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        progress: Option<ProgressSender>,
+    ) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        let remote_path = remote_path.to_string();
+        let local_path = local_path.to_path_buf();
+
+        self.rt_handle.spawn(async move {
+            let p = proto.lock().await;
+            let _ = tx
+                .send(p.upload(&local_path, &remote_path, progress).await)
+                .await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Create a directory on the remote server.
+    pub async fn mkdir(&self, path: &str) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        let path = path.to_string();
+
+        self.rt_handle.spawn(async move {
+            let p = proto.lock().await;
+            let _ = tx.send(p.mkdir(&path).await).await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Delete a file on the remote server.
+    pub async fn delete(&self, path: &str) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        let path = path.to_string();
+
+        self.rt_handle.spawn(async move {
+            let p = proto.lock().await;
+            let _ = tx.send(p.delete(&path).await).await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Delete an empty directory on the remote server.
+    pub async fn delete_dir(&self, path: &str) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        let path = path.to_string();
+
+        self.rt_handle.spawn(async move {
+            let p = proto.lock().await;
+            let _ = tx.send(p.delete_dir(&path).await).await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Recursively delete a directory and all its contents on the remote server.
+    pub async fn delete_recursive(&self, path: &str) -> Result<(), ProtocolError> {
+        let entries = self.list_dir(path).await?;
+        for entry in entries {
+            let child_path = if path.ends_with('/') {
+                format!("{}{}", path, entry.name)
+            } else {
+                format!("{}/{}", path, entry.name)
+            };
+            if entry.is_dir {
+                Box::pin(self.delete_recursive(&child_path)).await?;
+            } else {
+                self.delete(&child_path).await?;
+            }
+        }
+        self.delete_dir(path).await
+    }
+
+    /// Rename a file or directory on the remote server.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        let from = from.to_string();
+        let to = to.to_string();
+
+        self.rt_handle.spawn(async move {
+            let p = proto.lock().await;
+            let _ = tx.send(p.rename(&from, &to).await).await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Change file permissions on the remote server.
+    pub async fn chmod(&self, path: &str, mode: u32) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        let path = path.to_string();
+
+        self.rt_handle.spawn(async move {
+            let p = proto.lock().await;
+            let _ = tx.send(p.chmod(&path, mode).await).await;
+        });
+
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+    }
+
+    /// Recursively change permissions on a directory and all its contents.
+    pub async fn chmod_recursive(&self, path: &str, mode: u32) -> Result<(), ProtocolError> {
+        let entries = self.list_dir(path).await?;
+        for entry in entries {
+            let child_path = if path.ends_with('/') {
+                format!("{}{}", path, entry.name)
+            } else {
+                format!("{}/{}", path, entry.name)
+            };
+            if entry.is_dir {
+                Box::pin(self.chmod_recursive(&child_path, mode)).await?;
+            } else {
+                self.chmod(&child_path, mode).await?;
+            }
+        }
+        self.chmod(path, mode).await
+    }
+
+    pub fn host_label(&self) -> &str {
+        &self.host_label
+    }
+
+    pub fn current_dir(&self) -> String {
+        self.current_dir.lock().unwrap().clone()
+    }
+
+    pub fn set_current_dir(&self, dir: String) {
+        *self.current_dir.lock().unwrap() = dir;
+    }
+}

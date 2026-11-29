@@ -1,0 +1,28 @@
+[package]
+name = "cargo-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "UniFFI bridge from cargo-core to Swift for the native macOS app"
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[features]
+# Exports test_memory_connection() for the Swift tests. Never in release builds.
+test-support = ["cargo-core/test-support"]
+
+[dependencies]
+cargo-core = { path = "../core" }
+uniffi = { version = "0.33", features = ["cli"] }
+async-trait = "0.1"
+thiserror = "2.0"
+
+[dev-dependencies]
+cargo-core = { path = "../core", features = ["test-support"] }
+uuid = { version = "1.0", features = ["v4"] }

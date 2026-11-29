@@ -93,9 +93,9 @@ pub async fn show_chmod_dialog(
     let read_header = gtk::Label::new(Some(&gettext("Read")));
     let write_header = gtk::Label::new(Some(&gettext("Write")));
     let exec_header = gtk::Label::new(Some(&gettext("Execute")));
-    read_header.add_css_class("dim-label");
-    write_header.add_css_class("dim-label");
-    exec_header.add_css_class("dim-label");
+    read_header.add_css_class("dimmed");
+    write_header.add_css_class("dimmed");
+    exec_header.add_css_class("dimmed");
     grid.attach(&read_header, 1, 0, 1, 1);
     grid.attach(&write_header, 2, 0, 1, 1);
     grid.attach(&exec_header, 3, 0, 1, 1);

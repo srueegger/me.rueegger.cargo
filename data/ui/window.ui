@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
   <requires lib="gtk" version="4.0"/>
-  <requires lib="libadwaita" version="1.4"/>
+  <requires lib="libadwaita" version="1.10"/>
 
   <template class="CargoWindow" parent="AdwApplicationWindow">
     <property name="default-width">1200</property>
@@ -40,23 +40,25 @@
               </object>
             </child>
             <property name="content">
-              <object class="GtkScrolledWindow">
-                <property name="hscrollbar-policy">never</property>
-                <child>
-                  <object class="GtkListBox" id="sidebar_list">
-                    <property name="selection-mode">single</property>
+              <!-- Saved connections; filled in window/sidebar.rs -->
+              <object class="AdwSidebar" id="sidebar">
+                <property name="placeholder">
+                  <object class="AdwStatusPage">
+                    <property name="icon-name">network-server-symbolic</property>
+                    <property name="title" translatable="yes">No Saved Connections</property>
+                    <property name="description" translatable="yes">Add a server with the + button</property>
                     <style>
-                      <class name="navigation-sidebar"/>
+                      <class name="compact"/>
                     </style>
                   </object>
-                </child>
+                </property>
               </object>
             </property>
             <child type="bottom">
               <object class="GtkRevealer" id="progress_revealer">
                 <property name="reveal-child">false</property>
                 <property name="transition-type">slide-up</property>
-                <child>
+                <property name="child">
                   <object class="GtkBox">
                     <property name="orientation">vertical</property>
                     <child>
@@ -68,7 +70,7 @@
                       </object>
                     </child>
                   </object>
-                </child>
+                </property>
               </object>
             </child>
           </object>
@@ -146,6 +148,9 @@
 
                     <!-- Dual-pane file browser -->
                     <child>
+                      <!-- No fixed position: GtkPaned splits by the panels' equal
+                           natural widths and, with both children resizable,
+                           grows and shrinks them evenly -->
                       <object class="GtkPaned" id="paned">
                         <property name="orientation">horizontal</property>
                         <property name="shrink-start-child">false</property>
@@ -169,7 +174,7 @@
                         <property name="reveal-child">false</property>
                         <property name="transition-type">slide-up</property>
 
-                        <child>
+                        <property name="child">
                           <object class="GtkBox">
                             <property name="orientation">vertical</property>
 
@@ -215,17 +220,17 @@
                                 <property name="propagate-natural-height">true</property>
                                 <property name="hscrollbar-policy">never</property>
 
-                                <child>
+                                <property name="child">
                                   <object class="GtkListView" id="transfer_list_view">
                                     <style>
                                       <class name="rich-list"/>
                                     </style>
                                   </object>
-                                </child>
+                                </property>
                               </object>
                             </child>
                           </object>
-                        </child>
+                        </property>
                       </object>
                     </child>
 

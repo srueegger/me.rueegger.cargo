@@ -1,11 +1,11 @@
-use gtk::{gdk, gio, glib, prelude::*, subclass::prelude::*};
+use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 use libadwaita as adw;
 use adw::prelude::*;
 
 use gettextrs::gettext;
 
 use crate::keyring;
-use crate::site_manager::{AuthMethodType, SiteStore};
+use cargo_core::sites::{AuthMethodType, SiteStore};
 
 use super::CargoWindow;
 
@@ -60,12 +60,14 @@ impl CargoWindow {
         // Populate sidebar with saved sites
         self.populate_sidebar();
 
-        // Connect row activation → connect or disconnect
-        self.imp().sidebar_list.connect_row_activated(glib::clone!(
+        // Item activation → connect or disconnect
+        self.imp().sidebar.connect_activated(glib::clone!(
             #[weak(rename_to = window)]
             self,
-            move |_, row| {
-                let site_id = row.widget_name().to_string();
+            move |_, index| {
+                let Some(site_id) = window.sidebar_site_id(index) else {
+                    return;
+                };
                 let connected_id = window.imp().connected_site_id.borrow().clone();
                 if connected_id.as_deref() == Some(site_id.as_str()) {
                     // Already connected → disconnect
@@ -77,50 +79,57 @@ impl CargoWindow {
         ));
     }
 
-    pub(crate) fn populate_sidebar(&self) {
-        let sidebar = &*self.imp().sidebar_list;
+    /// Site ID of the sidebar item at `index`.
+    fn sidebar_site_id(&self, index: u32) -> Option<String> {
+        self.imp()
+            .sidebar_site_ids
+            .borrow()
+            .get(index as usize)
+            .cloned()
+    }
 
-        // Remove all existing rows
-        while let Some(row) = sidebar.row_at_index(0) {
-            sidebar.remove(&row);
-        }
+    pub(crate) fn populate_sidebar(&self) {
+        let sidebar = &*self.imp().sidebar;
+        sidebar.remove_all();
 
         let store = SiteStore::load();
         let connected_id = self.imp().connected_site_id.borrow().clone();
 
+        let section = adw::SidebarSection::new();
+        let mut site_ids = Vec::with_capacity(store.sites.len());
+        let mut connected_index = gtk::INVALID_LIST_POSITION;
+
         for site in &store.sites {
-            let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row_box.set_margin_start(4);
-            row_box.set_margin_end(4);
-            row_box.set_margin_top(2);
-            row_box.set_margin_bottom(2);
-
             let icon_name = match site.protocol {
-                crate::site_manager::SerializableProtocol::Ftp => "cargo-ftp-symbolic",
-                crate::site_manager::SerializableProtocol::Ftps => "cargo-ftps-symbolic",
-                crate::site_manager::SerializableProtocol::Sftp => "cargo-sftp-symbolic",
+                cargo_core::sites::SerializableProtocol::Ftp => "cargo-ftp-symbolic",
+                cargo_core::sites::SerializableProtocol::Ftps => "cargo-ftps-symbolic",
+                cargo_core::sites::SerializableProtocol::Sftp => "cargo-sftp-symbolic",
             };
-            let icon = gtk::Image::from_icon_name(icon_name);
-            row_box.append(&icon);
+            let item = adw::SidebarItem::builder()
+                .title(site.name.as_str())
+                .icon_name(icon_name)
+                .tooltip(format!("{}@{}", site.username, site.host))
+                .build();
 
-            let label = gtk::Label::new(Some(&site.name));
-            label.set_xalign(0.0);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_hexpand(true);
-            row_box.append(&label);
-
-            // Show connected indicator
             if connected_id.as_deref() == Some(&site.id) {
                 let dot = gtk::Label::new(Some("\u{25CF}"));
                 dot.add_css_class("success");
-                row_box.append(&dot);
+                dot.set_tooltip_text(Some(&gettext("Connected")));
+                item.set_suffix(Some(&dot));
+                connected_index = site_ids.len() as u32;
             }
 
-            let row = gtk::ListBoxRow::new();
-            row.set_child(Some(&row_box));
-            row.set_widget_name(&site.id);
-            sidebar.append(&row);
+            section.append(item);
+            site_ids.push(site.id.clone());
         }
+
+        self.imp().sidebar_site_ids.replace(site_ids);
+        if section.items().n_items() > 0 {
+            sidebar.append(section);
+        }
+        // AdwSidebar always keeps the last clicked item selected; mirror the
+        // active connection instead (none when disconnected).
+        sidebar.set_selected(connected_index);
     }
 
     pub(crate) fn setup_sidebar_context_menu(&self) {
@@ -230,57 +239,40 @@ impl CargoWindow {
         edit_section.append(Some(&gettext("Delete")), Some("win.sidebar-delete"));
         menu.append_section(None, &edit_section);
 
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
-        popover.set_parent(self.imp().sidebar_list.upcast_ref::<gtk::Widget>());
-        popover.set_has_arrow(false);
-
-        // Right-click gesture
-        let gesture = gtk::GestureClick::new();
-        gesture.set_button(3);
-        gesture.connect_pressed(glib::clone!(
-            #[weak]
-            popover,
+        // AdwSidebar shows the menu on right click / long press itself
+        self.imp().sidebar.set_menu_model(Some(&menu));
+        self.imp().sidebar.connect_setup_menu(glib::clone!(
             #[weak(rename_to = window)]
             self,
-            move |gesture, _, x, y| {
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                let sidebar = &window.imp().sidebar_list;
-                let Some(row) = sidebar.row_at_y(y as i32) else {
+            move |_, item| {
+                // Called with None when the menu closes
+                let Some(item) = item else {
                     return;
                 };
-                let site_id = row.widget_name().to_string();
-                let connected_id =
-                    window.imp().connected_site_id.borrow().clone();
-                let is_connected =
-                    connected_id.as_deref() == Some(site_id.as_str());
+                let Some(site_id) = window.sidebar_site_id(item.index()) else {
+                    return;
+                };
+                let connected_id = window.imp().connected_site_id.borrow().clone();
+                let is_connected = connected_id.as_deref() == Some(site_id.as_str());
 
-                *window.imp().sidebar_context_site_id.borrow_mut() =
-                    Some(site_id);
+                *window.imp().sidebar_context_site_id.borrow_mut() = Some(site_id);
 
-                // Disconnect only for active connection
-                if let Some(a) = window.lookup_action("sidebar-disconnect") {
-                    if let Some(a) = a.downcast_ref::<gio::SimpleAction>() {
-                        a.set_enabled(is_connected);
+                // Disconnect only for the active connection, Edit and Delete
+                // only for the others
+                for (name, enabled) in [
+                    ("sidebar-disconnect", is_connected),
+                    ("sidebar-edit", !is_connected),
+                    ("sidebar-delete", !is_connected),
+                ] {
+                    if let Some(action) = window
+                        .lookup_action(name)
+                        .and_downcast::<gio::SimpleAction>()
+                    {
+                        action.set_enabled(enabled);
                     }
                 }
-                // Edit and Delete disabled for active connection
-                for name in &["sidebar-edit", "sidebar-delete"] {
-                    if let Some(a) = window.lookup_action(name) {
-                        if let Some(a) = a.downcast_ref::<gio::SimpleAction>() {
-                            a.set_enabled(!is_connected);
-                        }
-                    }
-                }
-
-                popover.set_pointing_to(Some(&gdk::Rectangle::new(
-                    x as i32, y as i32, 1, 1,
-                )));
-                popover.popup();
             }
         ));
-
-        self.imp().sidebar_list.add_controller(gesture);
-        self.imp().sidebar_context_menu.replace(Some(popover));
     }
 
     pub(crate) fn initiate_sidebar_connect(&self, site_id: &str) {

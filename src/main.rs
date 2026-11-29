@@ -8,15 +8,11 @@
 
 mod application;
 mod config;
-mod connection;
 mod dialogs;
 mod file_item;
 mod file_panel;
 mod keyring;
-mod protocol;
-mod site_manager;
 mod transfer;
-mod utils;
 mod window;
 
 use gettextrs::LocaleCategory;
@@ -26,8 +22,12 @@ use self::application::CargoApplication;
 use self::config::{GETTEXT_PACKAGE, LOCALEDIR, PKGDATADIR};
 
 fn main() -> glib::ExitCode {
-    // Set up gettext translations
-    gettextrs::setlocale(LocaleCategory::LcAll, "");
+    // Set up gettext translations.
+    // SAFETY: called first thing in main, before any other thread exists that
+    // could read or modify the locale concurrently.
+    unsafe {
+        gettextrs::setlocale(LocaleCategory::LcAll, "");
+    }
 
     // Try multiple locale directories (Flatpak and system installs)
     let locale_dirs = [

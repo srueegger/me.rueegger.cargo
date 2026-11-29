@@ -45,7 +45,7 @@
               <object class="GtkScrolledWindow">
                 <property name="vexpand">true</property>
                 <property name="hscrollbar-policy">never</property>
-                <child>
+                <property name="child">
                   <object class="GtkListBox" id="sites_list">
                     <property name="selection-mode">single</property>
                     <style>
@@ -57,12 +57,12 @@
                         <property name="margin-top">24</property>
                         <property name="margin-bottom">24</property>
                         <style>
-                          <class name="dim-label"/>
+                          <class name="dimmed"/>
                         </style>
                       </object>
                     </child>
                   </object>
-                </child>
+                </property>
               </object>
             </property>
 
@@ -71,7 +71,7 @@
               <object class="GtkScrolledWindow">
                 <property name="hscrollbar-policy">never</property>
                 <property name="vexpand">true</property>
-                <child>
+                <property name="child">
                   <object class="GtkBox" id="form_container">
                     <property name="orientation">vertical</property>
                     <property name="margin-start">12</property>
@@ -254,7 +254,7 @@
                       </object>
                     </child>
                   </object>
-                </child>
+                </property>
               </object>
             </property>
           </object>

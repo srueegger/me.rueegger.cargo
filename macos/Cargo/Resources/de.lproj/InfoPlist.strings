@@ -1,0 +1,2 @@
+/* Local network privacy prompt */
+"NSLocalNetworkUsageDescription" = "Cargo verbindet sich mit FTP- und SFTP-Servern in Ihrem lokalen Netzwerk.";

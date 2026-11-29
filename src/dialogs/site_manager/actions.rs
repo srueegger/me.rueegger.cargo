@@ -5,7 +5,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 
 use crate::keyring;
-use crate::site_manager::{SiteProfile, SiteStore};
+use cargo_core::sites::{SiteProfile, SiteStore};
 
 use super::CargoSiteManagerDialog;
 

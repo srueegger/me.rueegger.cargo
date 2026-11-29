@@ -8,19 +8,19 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib, prelude::*, subclass::prelude::*, CompositeTemplate};
 
 use crate::config::APP_ID;
-use crate::connection::ConnectionHandle;
+use cargo_core::connection::ConnectionHandle;
 use crate::file_item::FileItem;
 
 /// Panel operating mode.
 pub(crate) enum PanelMode {
     Local,
-    Remote(Rc<ConnectionHandle>),
+    Remote(Arc<ConnectionHandle>),
 }
 
 /// Events emitted when a panel navigates, used for synchronized browsing.
@@ -66,6 +66,8 @@ mod imp {
 
         pub current_path: RefCell<PathBuf>,
         pub list_store: OnceCell<gio::ListStore>,
+        /// Bumped on every remote load; only the newest result is shown.
+        pub load_generation: std::cell::Cell<u64>,
         pub settings: OnceCell<gio::Settings>,
 
         // Remote mode state
@@ -116,6 +118,12 @@ mod imp {
                 .unwrap();
             self.settings.set(gio::Settings::new(APP_ID)).unwrap();
             *self.current_path.borrow_mut() = glib::home_dir();
+
+            // The status line is ellipsized; the full text stays readable
+            self.status_label.connect_label_notify(|label| {
+                let text = label.label();
+                label.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+            });
 
             let obj = self.obj();
             obj.setup_column_factories();
@@ -374,7 +382,7 @@ impl FilePanel {
 
     /// Switch this panel to remote mode with the given connection.
     /// If `initial_path` is provided, navigate there instead of the connection default.
-    pub fn set_remote_mode(&self, connection: Rc<ConnectionHandle>, initial_path: Option<&str>) {
+    pub fn set_remote_mode(&self, connection: Arc<ConnectionHandle>, initial_path: Option<&str>) {
         let dir = initial_path
             .map(|s| s.to_string())
             .unwrap_or_else(|| connection.current_dir());
@@ -555,35 +563,20 @@ impl FilePanel {
 
         let show_hidden = imp.settings.get().unwrap().boolean("show-hidden-files");
 
-        match std::fs::read_dir(path) {
+        match cargo_core::local::list_dir(path, show_hidden) {
             Ok(entries) => {
-                let mut items: Vec<FileItem> = Vec::new();
-
-                for entry in entries.flatten() {
-                    let file_name = entry.file_name().to_string_lossy().to_string();
-
-                    if !show_hidden && file_name.starts_with('.') {
-                        continue;
-                    }
-
-                    let metadata = entry.metadata().ok();
-                    let is_dir = metadata.as_ref().map_or(false, |m| m.is_dir());
-                    let size = metadata.as_ref().map_or(0, |m| m.len());
-                    let modified = metadata
-                        .as_ref()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_secs() as i64);
-                    let permissions = Self::format_permissions(&metadata);
-
-                    items.push(FileItem::new(
-                        &file_name,
-                        is_dir,
-                        size,
-                        modified,
-                        &permissions,
-                    ));
-                }
+                let items: Vec<FileItem> = entries
+                    .into_iter()
+                    .map(|e| {
+                        FileItem::new(
+                            &e.name,
+                            e.is_dir,
+                            e.size,
+                            e.modified.unwrap_or(0),
+                            e.permissions.as_deref().unwrap_or(""),
+                        )
+                    })
+                    .collect();
 
                 let objects: Vec<glib::Object> = items
                     .into_iter()
@@ -621,6 +614,8 @@ impl FilePanel {
         let show_hidden = imp.settings.get().unwrap().boolean("show-hidden-files");
         let path = path.to_string();
         let panel_weak = self.downgrade();
+        let generation = imp.load_generation.get() + 1;
+        imp.load_generation.set(generation);
 
         glib::spawn_future_local(async move {
             let result = connection.list_dir(&path).await;
@@ -628,6 +623,11 @@ impl FilePanel {
             let Some(panel) = panel_weak.upgrade() else {
                 return;
             };
+            // A newer load started meanwhile (e.g. several transfers finished
+            // at once); its result wins, otherwise entries would be added twice.
+            if panel.imp().load_generation.get() != generation {
+                return;
+            }
             let store = panel.imp().list_store.get().unwrap();
 
             match result {
@@ -667,21 +667,5 @@ impl FilePanel {
                 }
             }
         });
-    }
-
-    fn format_permissions(metadata: &Option<std::fs::Metadata>) -> String {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            metadata
-                .as_ref()
-                .map(|m| format!("{:o}", m.permissions().mode() & 0o7777))
-                .unwrap_or_default()
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = metadata;
-            String::new()
-        }
     }
 }

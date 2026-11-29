@@ -107,18 +107,18 @@ impl CargoApplication {
     fn show_about(&self) {
         let window = self.active_window().unwrap();
 
-        let about = adw::AboutDialog::builder()
-            .application_name("Cargo")
-            .application_icon(APP_ID)
-            .developer_name("Samuel Rüegger")
-            .version(VERSION)
-            .developers(vec!["Samuel Rüegger"])
-            .copyright("© 2026 Samuel Rüegger")
-            .license_type(gtk::License::Gpl20Only)
-            .website("https://github.com/srueegger/me.rueegger.cargo")
-            .issue_url("https://github.com/srueegger/me.rueegger.cargo/issues")
-            .translator_credits(gettext("translator-credits"))
-            .build();
+        // Name, version, developer, license, links and the release notes of
+        // the current version come from the metainfo file, so they are
+        // maintained in one place. Cargo.toml carries MAJOR.MINOR.0, the
+        // metainfo the GNOME-style MAJOR.MINOR shown here.
+        let version = VERSION.strip_suffix(".0").unwrap_or(VERSION);
+        let about = adw::AboutDialog::from_appdata(
+            "/me/rueegger/cargo/me.rueegger.cargo.metainfo.xml",
+            Some(version),
+        );
+        about.set_developers(&["Samuel Rüegger"]);
+        about.set_copyright("© 2026 Samuel Rüegger");
+        about.set_translator_credits(&gettext("translator-credits"));
 
         about.add_credit_section(
             Some(&gettext("Libraries")),

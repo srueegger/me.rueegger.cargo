@@ -44,7 +44,7 @@
         <property name="hscrollbar-policy">automatic</property>
         <property name="vscrollbar-policy">automatic</property>
 
-        <child>
+        <property name="child">
           <object class="GtkColumnView" id="column_view">
             <property name="show-column-separators">true</property>
             <property name="show-row-separators">false</property>
@@ -82,20 +82,24 @@
               </object>
             </child>
           </object>
-        </child>
+        </property>
       </object>
     </child>
 
     <!-- Status bar -->
     <child>
+      <!-- Ellipsized with a small natural width, so a long error never
+           widens this panel and pulls the divider -->
       <object class="GtkLabel" id="status_label">
         <property name="xalign">0</property>
+        <property name="ellipsize">end</property>
+        <property name="max-width-chars">20</property>
         <property name="margin-start">6</property>
         <property name="margin-end">6</property>
         <property name="margin-top">2</property>
         <property name="margin-bottom">4</property>
         <style>
-          <class name="dim-label"/>
+          <class name="dimmed"/>
           <class name="caption"/>
         </style>
       </object>

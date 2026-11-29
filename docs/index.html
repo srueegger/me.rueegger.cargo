@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-platform="linux">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cargo — Dual-Pane File Transfer for GNOME</title>
-    <meta name="description" content="Cargo is a dual-pane file transfer application for GNOME. Connect to FTP, FTPS, and SFTP servers and transfer files with ease.">
+    <title>Cargo — Dual-Pane File Transfer for Linux and macOS</title>
+    <meta name="description" content="Cargo is a dual-pane file transfer application for GNOME and macOS. Connect to FTP, FTPS, and SFTP servers and transfer files with ease.">
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <style>
         :root {
@@ -145,18 +145,9 @@
             z-index: 1;
         }
 
-        .hero-screenshot img {
-            width: 100%;
+        .hero-screenshot .compare {
             border-radius: 12px;
             box-shadow: 0 8px 32px rgba(0,0,0,0.25);
-        }
-
-        .hero-screenshot .light-img { display: block; }
-        .hero-screenshot .dark-img { display: none; }
-
-        @media (prefers-color-scheme: dark) {
-            .hero-screenshot .light-img { display: none; }
-            .hero-screenshot .dark-img { display: block; }
         }
 
         /* ── Sections ─────────────────────────────── */
@@ -242,18 +233,6 @@
             box-shadow: var(--card-shadow);
         }
 
-        .screenshot-item img {
-            width: 100%;
-            display: block;
-        }
-
-        .screenshot-item .light-img { display: block; }
-        .screenshot-item .dark-img { display: none; }
-
-        @media (prefers-color-scheme: dark) {
-            .screenshot-item .light-img { display: none; }
-            .screenshot-item .dark-img { display: block; }
-        }
 
         .screenshot-caption {
             padding: 1.25rem 1.5rem;
@@ -295,6 +274,16 @@
         }
 
         .install-steps li:last-child { margin-bottom: 0; }
+
+        .install-notes {
+            margin-top: 1.5rem;
+            padding-top: 1.25rem;
+            border-top: 1px solid var(--border);
+            color: var(--muted);
+            font-size: 0.95rem;
+        }
+
+        .install-notes p + p { margin-top: 0.5rem; }
 
         .install-steps li::before {
             content: counter(step);
@@ -393,6 +382,186 @@
             section { padding: 3rem 1.25rem; }
             .features-grid { grid-template-columns: 1fr; }
         }
+
+        /* ── Platform switch ─────────────────────── */
+
+        .platform-switch {
+            display: inline-flex;
+            gap: 0.25rem;
+            padding: 0.25rem;
+            margin: 0 auto 1.75rem;
+            background: rgba(255,255,255,0.15);
+            border: 1px solid rgba(255,255,255,0.3);
+            border-radius: 12px;
+            position: relative;
+            z-index: 1;
+        }
+
+        .platform-switch button {
+            font: inherit;
+            font-weight: 600;
+            font-size: 0.95rem;
+            color: #ffffff;
+            background: none;
+            border: none;
+            border-radius: 9px;
+            padding: 0.5rem 1.25rem;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+        }
+
+        .platform-switch button[aria-pressed="true"] {
+            background: #ffffff;
+            color: #1a5fb4;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+        }
+
+        .platform-switch button:focus-visible {
+            outline: 2px solid #ffffff;
+            outline-offset: 2px;
+        }
+
+        .badge {
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            padding: 0.1rem 0.4rem;
+            border-radius: 6px;
+            background: rgba(255,255,255,0.25);
+        }
+
+        .platform-switch button[aria-pressed="true"] .badge {
+            background: #e5f0fd;
+        }
+
+        /* Content for one platform only */
+        html[data-platform="linux"] [data-platform="macos"],
+        html[data-platform="macos"] [data-platform="linux"] {
+            display: none !important;
+        }
+
+        /* ── Light/dark compare slider ───────────── */
+
+        .compare {
+            position: relative;
+            overflow: hidden;
+            line-height: 0;
+            --pos: 50%;
+            touch-action: pan-y;
+        }
+
+        .compare img {
+            display: block;
+            width: 100%;
+            height: auto;
+            user-select: none;
+            -webkit-user-drag: none;
+        }
+
+        .compare .compare-dark {
+            position: absolute;
+            inset: 0;
+            height: 100%;
+            clip-path: inset(0 0 0 var(--pos));
+        }
+
+        .compare input {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            opacity: 0;
+            cursor: ew-resize;
+            z-index: 3;
+        }
+
+        .compare-handle {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: var(--pos);
+            width: 3px;
+            margin-left: -1.5px;
+            background: #ffffff;
+            box-shadow: 0 0 6px rgba(0,0,0,0.4);
+            pointer-events: none;
+            z-index: 2;
+        }
+
+        .compare-handle::after {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 40px;
+            height: 40px;
+            transform: translate(-50%, -50%);
+            border-radius: 50%;
+            background: #ffffff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%231a5fb4' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='9 6 3 12 9 18'/%3E%3Cpolyline points='15 6 21 12 15 18'/%3E%3C/svg%3E") center / 22px no-repeat;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.35);
+        }
+
+        .compare input:focus-visible + .compare-handle::after {
+            outline: 3px solid var(--accent);
+            outline-offset: 2px;
+        }
+
+        .compare-label {
+            position: absolute;
+            bottom: 0.75rem;
+            z-index: 2;
+            font-size: 0.75rem;
+            font-weight: 600;
+            line-height: 1.4;
+            padding: 0.2rem 0.6rem;
+            border-radius: 999px;
+            background: rgba(0,0,0,0.55);
+            color: #ffffff;
+            pointer-events: none;
+        }
+
+        .compare-label.light { left: 0.75rem; }
+        .compare-label.dark { right: 0.75rem; }
+
+        .slider-hint {
+            text-align: center;
+            color: rgba(255,255,255,0.85);
+            font-size: 0.85rem;
+            margin-top: 0.75rem;
+            position: relative;
+            z-index: 1;
+        }
+
+        .install-card + .install-card { margin-top: 1.5rem; }
+
+        .install-card .btn-download {
+            display: inline-block;
+            margin-top: 0.25rem;
+            padding: 0.55rem 1.1rem;
+            border-radius: 8px;
+            background: var(--accent);
+            color: #ffffff;
+            font-weight: 600;
+            text-decoration: none;
+        }
+
+        .install-card .btn-download:hover { background: var(--accent-hover); }
+
+        .requirements {
+            color: var(--muted);
+            font-size: 0.95rem;
+            margin-bottom: 1.5rem;
+        }
+
+        @media (max-width: 640px) {
+            .platform-switch button { padding: 0.5rem 0.9rem; }
+            .compare-handle::after { width: 32px; height: 32px; background-size: 18px; }
+            .install-card { padding: 1.5rem 1.25rem; }
+        }
     </style>
 </head>
 <body>
@@ -421,14 +590,25 @@
         </div>
         <h1>Cargo</h1>
         <p class="tagline" data-i18n="tagline"></p>
+        <div class="platform-switch" role="group" data-i18n-label="platformLabel">
+            <button type="button" data-set-platform="linux" aria-pressed="true">Linux</button>
+            <button type="button" data-set-platform="macos" aria-pressed="false">macOS <span class="badge">Alpha</span></button>
+        </div>
         <div class="hero-buttons">
             <a href="#install" class="btn btn-primary" data-i18n="installBtn"></a>
             <a href="https://github.com/srueegger/me.rueegger.cargo" class="btn btn-secondary">GitHub</a>
         </div>
         <div class="hero-screenshot">
-            <img class="light-img" src="screenshots/app-overview.png" alt="Cargo App Overview">
-            <img class="dark-img" src="screenshots/app-overview-dark.png" alt="Cargo App Overview (Dark)">
+            <div class="compare" data-shot="overview">
+                <img class="compare-light" alt="" width="1440" height="900">
+                <img class="compare-dark" alt="" aria-hidden="true" width="1440" height="900">
+                <input type="range" min="0" max="100" value="50" step="1" data-i18n-label="sliderLabel">
+                <div class="compare-handle" aria-hidden="true"></div>
+                <span class="compare-label light" data-i18n="light" aria-hidden="true"></span>
+                <span class="compare-label dark" data-i18n="dark" aria-hidden="true"></span>
+            </div>
         </div>
+        <p class="slider-hint" data-i18n="sliderHint"></p>
     </div>
 
     <!-- ── Features ──────────────────────────────── -->
@@ -471,12 +651,33 @@
                 <h3 data-i18n="feat5Title"></h3>
                 <p data-i18n="feat5Desc"></p>
             </div>
-            <div class="feature-card">
+            <div class="feature-card" data-platform="linux">
                 <div class="feature-icon">
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
                 </div>
                 <h3 data-i18n="feat6Title"></h3>
                 <p data-i18n="feat6Desc"></p>
+            </div>
+            <div class="feature-card" data-platform="macos">
+                <div class="feature-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+                </div>
+                <h3 data-i18n="featMacNativeTitle"></h3>
+                <p data-i18n="featMacNativeDesc"></p>
+            </div>
+            <div class="feature-card" data-platform="macos">
+                <div class="feature-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="12 10 12 16"/><polyline points="9 13 12 16 15 13"/></svg>
+                </div>
+                <h3 data-i18n="featMacFinderTitle"></h3>
+                <p data-i18n="featMacFinderDesc"></p>
+            </div>
+            <div class="feature-card" data-platform="macos">
+                <div class="feature-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                </div>
+                <h3 data-i18n="featMacQuickLookTitle"></h3>
+                <p data-i18n="featMacQuickLookDesc"></p>
             </div>
         </div>
     </section>
@@ -487,19 +688,45 @@
         <p class="section-subtitle" data-i18n="screenshotsSubtitle"></p>
         <div class="screenshots">
             <div class="screenshot-item">
-                <img class="light-img" src="screenshots/site-manager.png" alt="Site Manager">
-                <img class="dark-img" src="screenshots/site-manager-dark.png" alt="Site Manager (Dark)">
+            <div class="compare" data-shot="site-manager">
+                <img class="compare-light" alt="" width="1440" height="900">
+                <img class="compare-dark" alt="" aria-hidden="true" width="1440" height="900">
+                <input type="range" min="0" max="100" value="50" step="1" data-i18n-label="sliderLabel">
+                <div class="compare-handle" aria-hidden="true"></div>
+                <span class="compare-label light" data-i18n="light" aria-hidden="true"></span>
+                <span class="compare-label dark" data-i18n="dark" aria-hidden="true"></span>
+            </div>
                 <div class="screenshot-caption">
                     <h3 data-i18n="ss1Title"></h3>
                     <p data-i18n="ss1Desc"></p>
                 </div>
             </div>
             <div class="screenshot-item">
-                <img class="light-img" src="screenshots/overwrite-dialog.png" alt="Overwrite Dialog">
-                <img class="dark-img" src="screenshots/overwrite-dialog-dark.png" alt="Overwrite Dialog (Dark)">
+            <div class="compare" data-shot="conflict">
+                <img class="compare-light" alt="" width="1440" height="900">
+                <img class="compare-dark" alt="" aria-hidden="true" width="1440" height="900">
+                <input type="range" min="0" max="100" value="50" step="1" data-i18n-label="sliderLabel">
+                <div class="compare-handle" aria-hidden="true"></div>
+                <span class="compare-label light" data-i18n="light" aria-hidden="true"></span>
+                <span class="compare-label dark" data-i18n="dark" aria-hidden="true"></span>
+            </div>
                 <div class="screenshot-caption">
                     <h3 data-i18n="ss2Title"></h3>
                     <p data-i18n="ss2Desc"></p>
+                </div>
+            </div>
+            <div class="screenshot-item" data-platform="macos">
+            <div class="compare" data-shot="quicklook">
+                <img class="compare-light" alt="" width="1440" height="900">
+                <img class="compare-dark" alt="" aria-hidden="true" width="1440" height="900">
+                <input type="range" min="0" max="100" value="50" step="1" data-i18n-label="sliderLabel">
+                <div class="compare-handle" aria-hidden="true"></div>
+                <span class="compare-label light" data-i18n="light" aria-hidden="true"></span>
+                <span class="compare-label dark" data-i18n="dark" aria-hidden="true"></span>
+            </div>
+                <div class="screenshot-caption">
+                    <h3 data-i18n="ss3Title"></h3>
+                    <p data-i18n="ss3Desc"></p>
                 </div>
             </div>
         </div>
@@ -508,8 +735,10 @@
     <!-- ── Install ───────────────────────────────── -->
     <section id="install">
         <h2 class="section-title" data-i18n="installTitle"></h2>
-        <p class="section-subtitle" data-i18n="installSubtitle"></p>
-        <div class="install-card">
+        <p class="section-subtitle" data-platform="linux" data-i18n="installSubtitle"></p>
+        <p class="section-subtitle" data-platform="macos" data-i18n="macSubtitle"></p>
+
+        <div class="install-card" data-platform="linux">
             <ol class="install-steps">
                 <li>
                     <p data-i18n="step1"></p>
@@ -534,6 +763,30 @@
                 </li>
             </ol>
         </div>
+
+        <div class="install-card" data-platform="macos">
+            <p class="requirements" data-i18n="macRequirements"></p>
+            <ol class="install-steps">
+                <li>
+                    <p data-i18n="macStep1"></p>
+                    <a class="btn-download" href="https://github.com/srueegger/me.rueegger.cargo/releases" data-i18n="macDownload"></a>
+                </li>
+                <li>
+                    <p data-i18n="macStep2"></p>
+                </li>
+                <li>
+                    <p data-i18n="macStep3"></p>
+                    <div class="code-block">
+                        <pre><code>xattr -dr com.apple.quarantine /Applications/Cargo.app</code></pre>
+                        <div class="copy-bar"><button class="copy-btn" onclick="copy(this)" data-i18n="copy"></button></div>
+                    </div>
+                </li>
+            </ol>
+            <div class="install-notes">
+                <p data-i18n="macNoteKeychain"></p>
+                <p data-i18n="macNoteNetwork"></p>
+            </div>
+        </div>
     </section>
 
     <!-- ── Footer ────────────────────────────────── -->
@@ -549,8 +802,13 @@
     <script>
         const i18n = {
             de: {
-                tagline: 'Ein Zwei-Fenster-Dateiübertragungs-Tool für GNOME. Verbinde dich mit FTP, FTPS und SFTP Servern.',
+                tagline: 'Ein Zwei-Fenster-Dateiübertragungs-Tool für Linux und macOS. Verbinde dich mit FTP, FTPS und SFTP Servern.',
+                platformLabel: 'Plattform wählen',
                 installBtn: 'Installieren',
+                light: 'Hell',
+                dark: 'Dunkel',
+                sliderLabel: 'Hellen und dunklen Modus vergleichen',
+                sliderHint: 'Zieh den Regler, um hellen und dunklen Modus zu vergleichen.',
                 featuresTitle: 'Features',
                 featuresSubtitle: 'Alles was du für Dateiübertragungen brauchst.',
                 feat1Title: 'Zwei-Fenster-Ansicht',
@@ -560,19 +818,35 @@
                 feat3Title: 'Seitenverwaltung',
                 feat3Desc: 'Serververbindungen speichern und organisieren. Passwort, SSH-Schlüssel oder SSH-Agent Authentifizierung.',
                 feat4Title: 'Übertragungswarteschlange',
-                feat4Desc: 'Visuelle Fortschrittsanzeige mit individueller Steuerung pro Übertragung.',
+                feat4Desc: 'Visuelle Fortschrittsanzeige für jede Übertragung in der Warteschlange.',
                 feat5Title: 'Konfliktbehandlung',
                 feat5Desc: 'Bei bestehenden Dateien wählen: Überschreiben, Überspringen, Umbenennen — oder auf die ganze Warteschlange anwenden.',
                 feat6Title: 'GNOME Integration',
                 feat6Desc: 'Nativer Look mit libadwaita. Folgt den GNOME Human Interface Guidelines mit Light und Dark Mode.',
+                featMacNativeTitle: 'Nativ auf dem Mac',
+                featMacNativeDesc: 'Mit SwiftUI und AppKit gebaut, mit Seitenleiste, Symbolleiste und Tastenkürzeln wie in anderen Mac-Apps. Passwörter liegen im Schlüsselbund.',
+                featMacFinderTitle: 'Drag & Drop mit dem Finder',
+                featMacFinderDesc: 'Dateien und Ordner vom Server in den Finder ziehen oder aus dem Finder hochladen.',
+                featMacQuickLookTitle: 'Übersicht mit der Leertaste',
+                featMacQuickLookDesc: 'Leertaste drücken und die Datei in der Übersicht ansehen, auch direkt vom Server.',
                 screenshotsTitle: 'Screenshots',
-                screenshotsSubtitle: 'Passt sich automatisch an dein System-Theme an.',
+                screenshotsSubtitle: 'Zieh den Regler, um hellen und dunklen Modus zu vergleichen.',
                 ss1Title: 'Seitenverwaltung',
                 ss1Desc: 'Serververbindungen verwalten mit Protokoll, Authentifizierung und Verzeichnis-Einstellungen.',
                 ss2Title: 'Überschreib-Bestätigung',
                 ss2Desc: 'Wenn eine Datei am Zielort existiert, stehen verschiedene Optionen zur Verfügung — auch für die gesamte Warteschlange.',
+                ss3Title: 'Übersicht vom Server',
+                ss3Desc: 'Mit der Leertaste siehst du entfernte Dateien an, ohne sie selbst herunterzuladen.',
                 installTitle: 'Installation',
                 installSubtitle: 'Cargo ist als Flatpak verfügbar.',
+                macSubtitle: 'Die Mac-App ist eine Alpha-Version und wird als ZIP-Datei auf GitHub angeboten.',
+                macRequirements: 'Voraussetzungen: ein Mac mit Apple Silicon und macOS 15 oder neuer. Die App ist nur ad hoc signiert und nicht notarisiert.',
+                macStep1: 'ZIP-Datei laden, entpacken und Cargo.app in den Ordner „Programme“ ziehen',
+                macDownload: 'Zu den Releases',
+                macStep2: 'Beim ersten Start meldet macOS eine Sperre. Öffne die Systemeinstellungen, dann „Datenschutz & Sicherheit“, und klicke bei der Meldung zu Cargo auf „Trotzdem öffnen“.',
+                macStep3: 'Alternativ entfernst du die Quarantäne-Markierung im Terminal',
+                macNoteKeychain: 'Nach jedem Update fragt macOS erneut, ob Cargo auf die gespeicherten Passwörter im Schlüsselbund zugreifen darf, weil die App nur ad hoc signiert ist.',
+                macNoteNetwork: 'Bei der ersten Verbindung zu einem Server im lokalen Netzwerk fragt macOS nach der Berechtigung „Lokales Netzwerk“. Erlaube sie, sonst schlagen die Verbindungen mit „No route to host“ fehl.',
                 step1: 'Repository hinzufügen',
                 step2: 'Cargo installieren',
                 step3: 'Starten',
@@ -580,8 +854,13 @@
                 copied: 'Kopiert!'
             },
             en: {
-                tagline: 'A dual-pane file transfer application for GNOME. Connect to FTP, FTPS, and SFTP servers.',
+                tagline: 'A dual-pane file transfer application for Linux and macOS. Connect to FTP, FTPS, and SFTP servers.',
+                platformLabel: 'Choose a platform',
                 installBtn: 'Install',
+                light: 'Light',
+                dark: 'Dark',
+                sliderLabel: 'Compare light and dark mode',
+                sliderHint: 'Drag the slider to compare light and dark mode.',
                 featuresTitle: 'Features',
                 featuresSubtitle: 'Everything you need for file transfers.',
                 feat1Title: 'Dual-Pane Browser',
@@ -591,19 +870,35 @@
                 feat3Title: 'Site Manager',
                 feat3Desc: 'Save and organize server connections. Password, SSH key, or SSH agent authentication.',
                 feat4Title: 'Transfer Queue',
-                feat4Desc: 'Visual progress tracking with individual controls per transfer.',
+                feat4Desc: 'Visual progress tracking for every transfer in the queue.',
                 feat5Title: 'Conflict Handling',
                 feat5Desc: 'When files already exist, choose to overwrite, skip, or rename — or apply a rule to the entire queue.',
                 feat6Title: 'GNOME Integration',
                 feat6Desc: 'Native look with libadwaita. Follows GNOME Human Interface Guidelines with light and dark mode.',
+                featMacNativeTitle: 'Native on the Mac',
+                featMacNativeDesc: 'Built with SwiftUI and AppKit, with a sidebar, toolbar and keyboard shortcuts like other Mac apps. Passwords live in the keychain.',
+                featMacFinderTitle: 'Finder Drag and Drop',
+                featMacFinderDesc: 'Drag files and folders from the server into the Finder, or upload straight from the Finder.',
+                featMacQuickLookTitle: 'Quick Look with Space',
+                featMacQuickLookDesc: 'Press Space to preview a file in Quick Look, even straight from the server.',
                 screenshotsTitle: 'Screenshots',
-                screenshotsSubtitle: 'Automatically adapts to your system theme.',
+                screenshotsSubtitle: 'Drag the slider to compare light and dark mode.',
                 ss1Title: 'Site Manager',
                 ss1Desc: 'Manage server connections with protocol, authentication, and directory settings.',
                 ss2Title: 'Overwrite Confirmation',
                 ss2Desc: 'When a file exists at the destination, choose from multiple options — apply to the entire queue if needed.',
+                ss3Title: 'Quick Look from the Server',
+                ss3Desc: 'Press Space to look at remote files without downloading them yourself.',
                 installTitle: 'Installation',
                 installSubtitle: 'Cargo is available as a Flatpak.',
+                macSubtitle: 'The Mac app is an alpha and comes as a ZIP file on GitHub.',
+                macRequirements: 'Requirements: a Mac with Apple Silicon and macOS 15 or newer. The app is only ad-hoc signed and not notarized.',
+                macStep1: 'Download the ZIP, unzip it and drag Cargo.app to the Applications folder',
+                macDownload: 'Go to the releases',
+                macStep2: 'On first launch macOS blocks the app. Open System Settings, then Privacy & Security, and click “Open Anyway” next to the message about Cargo.',
+                macStep3: 'Alternatively, remove the quarantine flag in the Terminal',
+                macNoteKeychain: 'After every update, macOS asks again whether Cargo may use the passwords saved in the keychain, because the app is only ad-hoc signed.',
+                macNoteNetwork: 'The first connection to a server on the local network asks for the Local Network permission. Allow it, or connections fail with “No route to host”.',
                 step1: 'Add the repository',
                 step2: 'Install Cargo',
                 step3: 'Launch',
@@ -628,6 +923,66 @@
         document.querySelectorAll('[data-i18n]').forEach(el => {
             const key = el.getAttribute('data-i18n');
             if (t[key]) el.textContent = t[key];
+        });
+        document.querySelectorAll('[data-i18n-label]').forEach(el => {
+            el.setAttribute('aria-label', t[el.getAttribute('data-i18n-label')]);
+        });
+
+        // ── Platform ──────────────────────────────
+        const SIZES = { linux: [1440, 900], macos: [1394, 868] };
+        const ALT = {
+            overview: 'Cargo',
+            'site-manager': t.ss1Title,
+            conflict: t.ss2Title,
+            quicklook: t.ss3Title
+        };
+
+        function detectPlatform() {
+            try {
+                const saved = localStorage.getItem('cargo-platform');
+                if (saved === 'linux' || saved === 'macos') return saved;
+            } catch (e) { /* storage blocked: fall back to detection */ }
+            const name = (navigator.userAgentData && navigator.userAgentData.platform) ||
+                navigator.platform || navigator.userAgent;
+            return /mac/i.test(name) ? 'macos' : 'linux';
+        }
+
+        function setPlatform(platform, remember) {
+            document.documentElement.dataset.platform = platform;
+            document.querySelectorAll('[data-set-platform]').forEach(b => {
+                b.setAttribute('aria-pressed', String(b.dataset.setPlatform === platform));
+            });
+            const [w, h] = SIZES[platform];
+            document.querySelectorAll('.compare').forEach(c => {
+                const shot = c.dataset.shot;
+                if (shot === 'quicklook' && platform !== 'macos') return;
+                const light = c.querySelector('.compare-light');
+                const dark = c.querySelector('.compare-dark');
+                const name = platform === 'macos' ? 'macOS' : 'Linux';
+                light.src = `screenshots/${platform}-${shot}-light.png`;
+                dark.src = `screenshots/${platform}-${shot}-dark.png`;
+                light.alt = `${ALT[shot]} (${name})`;
+                [light, dark].forEach(img => { img.width = w; img.height = h; });
+            });
+            if (remember) {
+                try { localStorage.setItem('cargo-platform', platform); } catch (e) { /* ignore */ }
+            }
+        }
+
+        document.querySelectorAll('[data-set-platform]').forEach(b => {
+            b.addEventListener('click', () => setPlatform(b.dataset.setPlatform, true));
+        });
+        setPlatform(detectPlatform(), false);
+
+        // ── Compare slider ────────────────────────
+        document.querySelectorAll('.compare input').forEach(input => {
+            const box = input.closest('.compare');
+            const update = () => {
+                box.style.setProperty('--pos', input.value + '%');
+                input.setAttribute('aria-valuetext', `${t.light} ${input.value} %, ${t.dark} ${100 - input.value} %`);
+            };
+            input.addEventListener('input', update);
+            update();
         });
 
         function copy(btn) {

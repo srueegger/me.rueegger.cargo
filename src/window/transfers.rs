@@ -3,8 +3,9 @@ use libadwaita as adw;
 
 use gettextrs::gettext;
 
+use cargo_core::transfer::{expand, Direction, Selection};
+
 use crate::transfer::item::*;
-use crate::transfer::queue::TransferQueue;
 
 use super::{CargoWindow, TransferDirection};
 
@@ -78,7 +79,7 @@ impl CargoWindow {
             status_label.set_width_chars(25);
             status_label.set_xalign(1.0);
             status_label.add_css_class("caption");
-            status_label.add_css_class("dim-label");
+            status_label.add_css_class("dimmed");
             row.append(&status_label);
 
             list_item.set_child(Some(&row));
@@ -164,103 +165,31 @@ impl CargoWindow {
             };
             let imp = window.imp();
 
-            let mut transfers: Vec<(String, String, String)> = Vec::new();
-
-            for (name, is_dir) in &items {
-                let local_path = local_dir.join(name);
-                let remote_path = if remote_dir.ends_with('/') {
-                    format!("{}{}", remote_dir, name)
-                } else {
-                    format!("{}/{}", remote_dir, name)
-                };
-
-                if !is_dir {
-                    transfers.push((
-                        name.clone(),
-                        local_path.display().to_string(),
-                        remote_path,
-                    ));
-                } else {
-                    match direction {
-                        TransferDirection::Upload => {
-                            let mut dirs_to_walk =
-                                vec![(local_path.clone(), remote_path.clone())];
-                            while let Some((ldir, rdir)) = dirs_to_walk.pop() {
-                                let _ = conn.mkdir(&rdir).await;
-                                let Ok(entries) = std::fs::read_dir(&ldir) else {
-                                    continue;
-                                };
-                                for entry in entries.flatten() {
-                                    let ename =
-                                        entry.file_name().to_string_lossy().to_string();
-                                    let epath = entry.path();
-                                    let rpath = format!("{}/{}", rdir, ename);
-                                    if entry
-                                        .file_type()
-                                        .map(|t| t.is_dir())
-                                        .unwrap_or(false)
-                                    {
-                                        dirs_to_walk.push((epath, rpath));
-                                    } else {
-                                        transfers.push((
-                                            ename,
-                                            epath.display().to_string(),
-                                            rpath,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        TransferDirection::Download => {
-                            let mut dirs_to_walk =
-                                vec![(local_path.clone(), remote_path.clone())];
-                            while let Some((ldir, rdir)) = dirs_to_walk.pop() {
-                                let _ = std::fs::create_dir_all(&ldir);
-                                let Ok(entries) = conn.list_dir(&rdir).await else {
-                                    continue;
-                                };
-                                for entry in entries {
-                                    let lpath = ldir.join(&entry.name);
-                                    let rpath = format!("{}/{}", rdir, entry.name);
-                                    if entry.is_dir {
-                                        dirs_to_walk.push((lpath, rpath));
-                                    } else {
-                                        transfers.push((
-                                            entry.name.clone(),
-                                            lpath.display().to_string(),
-                                            rpath,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            for (filename, local_path, remote_path) in &transfers {
-                let transfer = match direction {
-                    TransferDirection::Upload => {
-                        TransferItem::new_upload(filename, local_path, remote_path)
-                    }
-                    TransferDirection::Download => {
-                        TransferItem::new_download(filename, local_path, remote_path)
-                    }
-                };
-                imp.transfer_queue.get().unwrap().enqueue(transfer);
-            }
-
-            if !transfers.is_empty() {
+            let selection: Vec<Selection> = items
+                .into_iter()
+                .map(|(name, is_dir)| Selection { name, is_dir })
+                .collect();
+            let core_direction = match direction {
+                TransferDirection::Upload => Direction::Upload,
+                TransferDirection::Download => Direction::Download,
+            };
+            let requests =
+                expand(&conn, &selection, &local_dir, &remote_dir, core_direction).await;
+            // Expansion awaits the server; skip if the user switched or
+            // closed the connection meanwhile.
+            if !requests.is_empty() && imp.transfer_queue.get().unwrap().enqueue(&conn, requests) {
                 imp.transfer_revealer.set_reveal_child(true);
-                TransferQueue::start_processing(
-                    imp.transfer_queue.get().unwrap(),
-                    &conn,
-                    &imp.left_panel,
-                    &imp.right_panel,
-                    &window,
-                );
             }
         });
+    }
+
+    /// Reload the panel a finished transfer wrote into.
+    pub(crate) fn reload_after_transfer(&self, direction: u32) {
+        if direction == DIRECTION_UPLOAD {
+            self.imp().right_panel.reload();
+        } else {
+            self.imp().left_panel.reload();
+        }
     }
 
     pub(crate) fn on_upload_clicked(&self) {

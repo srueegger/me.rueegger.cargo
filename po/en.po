@@ -5,7 +5,7 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: cargo-app 0.7.0\n"
+"Project-Id-Version: cargo-app 51.0\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-02-24\n"
 "PO-Revision-Date: 2026-02-24\n"
@@ -594,3 +594,11 @@ msgstr "Delete Connection"
 #: src/window/sidebar.rs
 msgid "Are you sure you want to delete '%s'?"
 msgstr "Are you sure you want to delete '%s'?"
+
+#: data/ui/window.ui
+msgid "No Saved Connections"
+msgstr "No Saved Connections"
+
+#: data/ui/window.ui
+msgid "Add a server with the + button"
+msgstr "Add a server with the + button"

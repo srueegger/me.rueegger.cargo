@@ -24,7 +24,7 @@ use adw::subclass::prelude::*;
 
 use crate::config::APP_ID;
 use crate::transfer::item::TransferItem;
-use crate::transfer::queue::TransferQueue;
+use crate::transfer::queue::GtkTransferQueue;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct DndPayload {
@@ -77,7 +77,7 @@ mod imp {
         #[template_child]
         pub sidebar_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
-        pub sidebar_list: TemplateChild<gtk::ListBox>,
+        pub sidebar: TemplateChild<adw::Sidebar>,
         #[template_child]
         pub sidebar_separator: TemplateChild<gtk::Separator>,
         #[template_child]
@@ -85,12 +85,13 @@ mod imp {
         #[template_child]
         pub progress_box: TemplateChild<gtk::Box>,
 
-        pub transfer_queue: OnceCell<Rc<TransferQueue>>,
+        pub transfer_queue: OnceCell<Rc<GtkTransferQueue>>,
         pub syncing: Cell<bool>,
         pub connected_site_id: RefCell<Option<String>>,
         pub left_context_menu: RefCell<Option<gtk::PopoverMenu>>,
         pub right_context_menu: RefCell<Option<gtk::PopoverMenu>>,
-        pub sidebar_context_menu: RefCell<Option<gtk::PopoverMenu>>,
+        /// Site IDs in the order of the sidebar items (index = item index)
+        pub sidebar_site_ids: RefCell<Vec<String>>,
         pub sidebar_context_site_id: RefCell<Option<String>>,
     }
 
@@ -121,22 +122,18 @@ mod imp {
             if let Some(popover) = self.right_context_menu.take() {
                 popover.unparent();
             }
-            if let Some(popover) = self.sidebar_context_menu.take() {
-                popover.unparent();
-            }
         }
 
         fn constructed(&self) {
             self.parent_constructed();
-            self.transfer_queue
-                .set(Rc::new(TransferQueue::new()))
-                .unwrap();
             let obj = self.obj();
+            self.transfer_queue
+                .set(GtkTransferQueue::new(&obj))
+                .unwrap();
             obj.load_window_state();
             obj.setup_hidden_files_toggle();
             obj.setup_sidebar();
             obj.setup_sidebar_context_menu();
-            obj.setup_paned_position();
             obj.setup_site_manager_action();
             obj.setup_transfer_buttons();
             obj.setup_transfer_queue_ui();
@@ -214,10 +211,6 @@ impl CargoWindow {
         settings
             .bind("show-hidden-files", &*self.imp().hidden_files_button, "active")
             .build();
-    }
-
-    fn setup_paned_position(&self) {
-        self.imp().paned.set_position(600);
     }
 
     pub(crate) fn set_transfer_buttons_sensitive(&self, sensitive: bool) {

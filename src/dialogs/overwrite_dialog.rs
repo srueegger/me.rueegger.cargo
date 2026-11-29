@@ -11,24 +11,8 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
 
-use crate::protocol::RemoteEntry;
-
-/// What to do when a destination file already exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConflictAction {
-    Overwrite,
-    OverwriteIfSizeDiffers,
-    OverwriteIfNewer,
-    Skip,
-    Rename,
-}
-
-/// The result returned by the overwrite confirmation dialog.
-#[derive(Debug, Clone)]
-pub struct ConflictResolution {
-    pub action: ConflictAction,
-    pub apply_to_queue: bool,
-}
+// The decision logic and these types live in the core.
+pub use cargo_core::transfer::{ConflictAction, ConflictResolution};
 
 /// Show an overwrite confirmation dialog for the given filename.
 /// Returns `None` if the dialog was dismissed (treated as Skip).
@@ -110,66 +94,4 @@ pub async fn show_overwrite_dialog(
     dialog.present(Some(window));
 
     rx.recv().await.unwrap_or(None)
-}
-
-/// Get local file metadata (size, modified timestamp as unix epoch).
-pub fn local_file_info(path: &std::path::Path) -> Option<(u64, Option<i64>)> {
-    let meta = std::fs::metadata(path).ok()?;
-    let size = meta.len();
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64);
-    Some((size, modified))
-}
-
-/// Find a file by name in a remote directory listing.
-pub fn remote_file_exists<'a>(
-    entries: &'a [RemoteEntry],
-    filename: &str,
-) -> Option<&'a RemoteEntry> {
-    entries.iter().find(|e| e.name == filename && !e.is_dir)
-}
-
-/// Determine whether a transfer should proceed based on the conflict action
-/// and source/destination metadata.
-///
-/// Returns `(should_transfer, destination_path)` — the path may be renamed.
-pub fn should_transfer(
-    action: ConflictAction,
-    source_size: u64,
-    source_modified: Option<i64>,
-    dest_size: u64,
-    dest_modified: Option<i64>,
-    dest_path: &str,
-) -> (bool, String) {
-    match action {
-        ConflictAction::Overwrite => (true, dest_path.to_string()),
-        ConflictAction::OverwriteIfSizeDiffers => {
-            (source_size != dest_size, dest_path.to_string())
-        }
-        ConflictAction::OverwriteIfNewer => match (source_modified, dest_modified) {
-            (Some(src), Some(dst)) => (src > dst, dest_path.to_string()),
-            _ => (true, dest_path.to_string()),
-        },
-        ConflictAction::Skip => (false, dest_path.to_string()),
-        ConflictAction::Rename => {
-            let renamed = generate_rename(dest_path);
-            (true, renamed)
-        }
-    }
-}
-
-/// Generate a renamed path: `file.txt` → `file (1).txt`
-fn generate_rename(path: &str) -> String {
-    let (dir, filename) = match path.rfind('/') {
-        Some(i) => (&path[..=i], &path[i + 1..]),
-        None => ("", path),
-    };
-    let (stem, ext) = match filename.rfind('.') {
-        Some(i) => (&filename[..i], &filename[i..]),
-        None => (filename, ""),
-    };
-    format!("{}{} (1){}", dir, stem, ext)
 }

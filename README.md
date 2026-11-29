@@ -1,29 +1,28 @@
 # Cargo
 
 A dual-pane file transfer application for GNOME, built with GTK4 and libadwaita.
+A native macOS app (alpha) is available as well, see [macOS (Alpha)](#macos-alpha).
 
 ## Screenshots
 
-### Dual-Pane File Browser
-Browse local and remote files side by side. Transfer files between your machine and a server with a clear, split-panel layout.
+The website shows every screenshot with a light/dark slider:
+[srueegger.github.io/me.rueegger.cargo](https://srueegger.github.io/me.rueegger.cargo/).
+
+### Linux (GNOME)
 
 | Light | Dark |
 |-------|------|
-| ![App Overview](screenshots/app-overview.png) | ![App Overview Dark](screenshots/app-overview-dark.png) |
+| ![Overview on Linux](docs/screenshots/linux-overview-light.png) | ![Overview on Linux, dark](docs/screenshots/linux-overview-dark.png) |
+| ![Site Manager on Linux](docs/screenshots/linux-site-manager-light.png) | ![Site Manager on Linux, dark](docs/screenshots/linux-site-manager-dark.png) |
+| ![Conflict dialog on Linux](docs/screenshots/linux-conflict-light.png) | ![Conflict dialog on Linux, dark](docs/screenshots/linux-conflict-dark.png) |
 
-### Site Manager
-Save and organize your server connections. Supports FTP, FTPS, and SFTP with password, SSH key, or agent authentication.
-
-| Light | Dark |
-|-------|------|
-| ![Site Manager](screenshots/site-manager.png) | ![Site Manager Dark](screenshots/site-manager-dark.png) |
-
-### Overwrite Confirmation
-When a file already exists at the destination, choose how to handle conflicts — overwrite, skip, rename, or apply a rule to the entire queue.
+### macOS (Alpha)
 
 | Light | Dark |
 |-------|------|
-| ![Overwrite Dialog](screenshots/overwrite-dialog.png) | ![Overwrite Dialog Dark](screenshots/overwrite-dialog-dark.png) |
+| ![Overview on macOS](docs/screenshots/macos-overview-light.png) | ![Overview on macOS, dark](docs/screenshots/macos-overview-dark.png) |
+| ![Site Manager on macOS](docs/screenshots/macos-site-manager-light.png) | ![Site Manager on macOS, dark](docs/screenshots/macos-site-manager-dark.png) |
+| ![Quick Look from the server](docs/screenshots/macos-quicklook-light.png) | ![Quick Look from the server, dark](docs/screenshots/macos-quicklook-dark.png) |
 
 ## Features
 
@@ -32,7 +31,7 @@ When a file already exists at the destination, choose how to handle conflicts �
 - **SFTP support** — Secure file transfer over SSH with key, password, or agent authentication
 - **Site Manager** — Save and organize your server connections
 - **Quick Connect Sidebar** — One-click access to saved connections with protocol indicators
-- **Transfer Queue** — Visual progress with pause, resume, and cancel controls per transfer
+- **Transfer Queue** — Visual progress for every queued transfer
 - **Synchronized Navigation** — Optionally keep both panels in sync when changing directories
 - **GNOME Integration** — Follows GNOME Human Interface Guidelines with native libadwaita look
 
@@ -48,13 +47,44 @@ flatpak remote-add --if-not-exists rueegger-dev https://flatpak.rueegger.dev/rue
 flatpak install rueegger-dev me.rueegger.cargo
 ```
 
+Builds are available for x86_64 and ARM (aarch64) and use the GNOME 51 runtime.
+
+### macOS (Alpha)
+
+A native macOS app (SwiftUI, Apple Silicon, macOS 15 or newer) shares the
+FTP/FTPS/SFTP core with the GNOME app. It is an alpha and not notarized.
+
+1. Download `Cargo-<version>-macos-arm64.zip` from the
+   [Releases page](https://github.com/srueegger/me.rueegger.cargo/releases),
+   unzip it and move `Cargo.app` to `/Applications`.
+2. The first launch is blocked by Gatekeeper because the app is only
+   ad-hoc signed. Open **System Settings → Privacy & Security**, scroll to
+   the message about Cargo and click **Open Anyway**.
+3. Alternatively, remove the quarantine flag in the Terminal:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Cargo.app
+```
+
+Good to know:
+
+- After every update macOS asks again for access to the passwords saved in
+  the keychain, because the app has only an ad-hoc signature.
+- The first connection to a server on the local network asks for the
+  **Local Network** permission. Allow it, otherwise connections fail with
+  "No route to host" (it can be changed later under **System Settings →
+  Privacy & Security → Local Network**).
+
+To build it yourself, run `scripts/mac-setup.sh` once (Rust, xcodegen), then
+`scripts/mac-build.sh`. The ZIP ends up in `dist/`.
+
 ### Building from Source
 
 Requirements:
 - Rust (stable toolchain)
 - Meson >= 1.1
-- GTK4 >= 4.20
-- libadwaita >= 1.8
+- GTK4 >= 4.24
+- libadwaita >= 1.10
 - libsecret >= 0.20
 - gettext
 
@@ -64,19 +94,46 @@ meson compile -C build
 meson install -C build
 ```
 
+On macOS the project is built in a Multipass VM (Ubuntu 26.10, GNOME 51):
+
+```bash
+scripts/vm-setup.sh            # one-time
+scripts/vm-build.sh
+scripts/vm-test.sh
+scripts/vm-protocol-test.sh    # FTP/FTPS/SFTP tests against local servers in the VM
+scripts/vm-flatpak.sh
+```
+
+Flatpak builds for x86_64 and aarch64 are produced by GitHub Actions.
+
 ## Contributing
 
+### Project Structure
+
+The code is a Cargo workspace:
+
+- `core/` (`cargo-core`): FTP, FTPS and SFTP, connections, saved sites and
+  transfer decisions. It has no GTK or GNOME dependencies.
+- `src/` (`cargo-app`): the GNOME app built with GTK 4 and libadwaita.
+- `ffi/` (`cargo-ffi`): UniFFI bindings of the core for Swift.
+- `macos/`: the native macOS app (SwiftUI), project generated with XcodeGen.
+
 ### Releasing a New Version
+
+Cargo follows the GNOME version scheme: `51.0` is the first release for
+GNOME 51, `51.1` the next one in the same cycle.
 
 Use the release script to bump the version across all project files:
 
 ```bash
-./scripts/release.sh <version> "<changelog description>"
+./scripts/release.sh 51.1 "<changelog description>"
 ```
 
-This updates `Cargo.toml`, `meson.build`, translation files, and adds a
-changelog entry to the AppStream metainfo. See [TECSTUFF.md](TECSTUFF.md)
-for full technical documentation.
+This updates `Cargo.toml`, `Cargo.lock`, `meson.build`, the translation files,
+`macos/project.yml` (version and build number), and adds a changelog entry to
+the AppStream metainfo. Pushing a `v51.1` tag builds, signs and publishes the
+Flatpak for x86_64 and aarch64 through GitHub Actions. The same run builds
+the macOS ZIP and attaches it to a draft GitHub release. See [TECSTUFF.md](TECSTUFF.md) for the full release flow.
 
 ## Acknowledgments
 
