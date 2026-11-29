@@ -262,15 +262,23 @@ impl TransferQueue {
     }
 
     /// Size and date of the destination if it already exists.
-    async fn existing_destination(&self, request: &TransferRequest) -> Option<(u64, Option<i64>)> {
+    /// Size and modification time of the destination if it exists. A
+    /// destination whose folder cannot be listed counts as existing with
+    /// unknown metadata, so the conflict question protects it instead of an
+    /// upload overwriting it unasked. Without a connection the upload fails
+    /// on its own, so there is nothing to ask about.
+    async fn existing_destination(&self, request: &TransferRequest) -> Option<(Option<u64>, Option<i64>)> {
         match request.direction {
-            Direction::Upload => {
-                let entries = self.conn.list_dir(remote_parent(&request.remote_path)).await.ok()?;
-                remote_file_exists(&entries, &request.filename).map(|e| (e.size, e.modified))
-            }
+            Direction::Upload => match self.conn.list_dir(remote_parent(&request.remote_path)).await {
+                Ok(entries) => {
+                    remote_file_exists(&entries, &request.filename).map(|e| (Some(e.size), e.modified))
+                }
+                Err(ProtocolError::ConnectionFailed(_) | ProtocolError::NotConnected) => None,
+                Err(_) => Some((None, None)),
+            },
             Direction::Download => {
                 if request.local_path.is_file() {
-                    local_file_info(&request.local_path)
+                    local_file_info(&request.local_path).map(|(size, modified)| (Some(size), modified))
                 } else {
                     None
                 }
@@ -450,6 +458,18 @@ mod tests {
                 assert_eq!(f.server.file("/srv/a (1).txt").as_deref(), Some(&b"new"[..]));
             }
         }
+    }
+
+    #[test]
+    fn failed_destination_listing_asks_instead_of_overwriting() {
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 1);
+        server.set_listing_fails(true);
+        let f = fixture(server, vec![answer(ConflictAction::Skip, false)], None);
+        let ids = f.queue.enqueue(vec![f.upload("a.txt", b"new")]);
+        f.wait_drained();
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Skipped));
+        assert_eq!(f.server.file("/srv/a.txt").as_deref(), Some(&b"old"[..]));
     }
 
     #[test]

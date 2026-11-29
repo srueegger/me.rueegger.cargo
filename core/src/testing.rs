@@ -29,6 +29,7 @@ enum Node {
 struct State {
     nodes: BTreeMap<String, Node>,
     offline: bool,
+    listing_fails: bool,
 }
 
 /// In-memory server. Clones share the same state, so a test can keep one
@@ -92,6 +93,12 @@ impl MemoryProtocol {
         self.state.lock().unwrap().offline = offline;
     }
 
+    /// Directory listings fail while everything else keeps working, like a
+    /// transient error or a server that allows uploads but not listings.
+    pub fn set_listing_fails(&self, fails: bool) {
+        self.state.lock().unwrap().listing_fails = fails;
+    }
+
     fn online(&self) -> Result<std::sync::MutexGuard<'_, State>> {
         let state = self.state.lock().unwrap();
         if state.offline {
@@ -117,6 +124,9 @@ impl Protocol for MemoryProtocol {
 
     async fn list_dir(&self, path: &str) -> Result<Vec<RemoteEntry>> {
         let state = self.online()?;
+        if state.listing_fails {
+            return Err(ProtocolError::ListFailed(format!("listing refused: {path}")));
+        }
         if !matches!(state.nodes.get(path), Some(Node::Dir)) {
             return Err(ProtocolError::ListFailed(format!("no such directory: {path}")));
         }

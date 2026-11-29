@@ -55,18 +55,21 @@ pub fn remote_file_exists<'a>(
 /// and source/destination metadata.
 ///
 /// Returns `(should_transfer, destination_path)` — the path may be renamed.
+/// `dest_size` is `None` when the destination may exist but could not be
+/// inspected (its folder listing failed).
 pub fn should_transfer(
     action: ConflictAction,
     source_size: u64,
     source_modified: Option<i64>,
-    dest_size: u64,
+    dest_size: Option<u64>,
     dest_modified: Option<i64>,
     dest_path: &str,
 ) -> (bool, String) {
     match action {
         ConflictAction::Overwrite => (true, dest_path.to_string()),
         ConflictAction::OverwriteIfSizeDiffers => {
-            (source_size != dest_size, dest_path.to_string())
+            // Unknown size: transfer rather than silently keep stale data
+            (dest_size != Some(source_size), dest_path.to_string())
         }
         ConflictAction::OverwriteIfNewer => match (source_modified, dest_modified) {
             (Some(src), Some(dst)) => (src > dst, dest_path.to_string()),
@@ -107,16 +110,18 @@ mod tests {
     #[test]
     fn decisions_follow_the_action() {
         let dest = "/remote/file.txt";
-        assert_eq!(should_transfer(ConflictAction::Overwrite, 1, None, 1, None, dest), (true, dest.into()));
-        assert_eq!(should_transfer(ConflictAction::Skip, 1, None, 2, None, dest), (false, dest.into()));
-        assert!(!should_transfer(ConflictAction::OverwriteIfSizeDiffers, 5, None, 5, None, dest).0);
-        assert!(should_transfer(ConflictAction::OverwriteIfSizeDiffers, 5, None, 6, None, dest).0);
-        assert!(should_transfer(ConflictAction::OverwriteIfNewer, 0, Some(20), 0, Some(10), dest).0);
-        assert!(!should_transfer(ConflictAction::OverwriteIfNewer, 0, Some(10), 0, Some(20), dest).0);
+        assert_eq!(should_transfer(ConflictAction::Overwrite, 1, None, Some(1), None, dest), (true, dest.into()));
+        assert_eq!(should_transfer(ConflictAction::Skip, 1, None, Some(2), None, dest), (false, dest.into()));
+        assert!(!should_transfer(ConflictAction::OverwriteIfSizeDiffers, 5, None, Some(5), None, dest).0);
+        assert!(should_transfer(ConflictAction::OverwriteIfSizeDiffers, 5, None, Some(6), None, dest).0);
+        assert!(should_transfer(ConflictAction::OverwriteIfNewer, 0, Some(20), Some(0), Some(10), dest).0);
+        assert!(!should_transfer(ConflictAction::OverwriteIfNewer, 0, Some(10), Some(0), Some(20), dest).0);
         // Unknown timestamps: transfer rather than silently keep stale data
-        assert!(should_transfer(ConflictAction::OverwriteIfNewer, 0, None, 0, Some(20), dest).0);
+        assert!(should_transfer(ConflictAction::OverwriteIfNewer, 0, None, Some(0), Some(20), dest).0);
+        // Unknown destination size: same rule
+        assert!(should_transfer(ConflictAction::OverwriteIfSizeDiffers, 5, None, None, None, dest).0);
         assert_eq!(
-            should_transfer(ConflictAction::Rename, 0, None, 0, None, dest),
+            should_transfer(ConflictAction::Rename, 0, None, Some(0), None, dest),
             (true, "/remote/file (1).txt".into())
         );
     }
