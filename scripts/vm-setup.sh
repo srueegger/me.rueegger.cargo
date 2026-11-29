@@ -39,7 +39,7 @@ multipass exec "$VM_NAME" -- bash -c '
         libglib2.0-dev-bin libxml2-utils \
         gettext desktop-file-utils appstream \
         python3-aiohttp python3-tomlkit \
-        xvfb dbus-daemon \
+        xvfb dbus-daemon xdotool imagemagick fonts-adwaita \
         flatpak flatpak-builder
     flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 '
