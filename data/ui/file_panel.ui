@@ -88,8 +88,12 @@
 
     <!-- Status bar -->
     <child>
+      <!-- Ellipsized with a small natural width, so a long error never
+           widens this panel and pulls the divider -->
       <object class="GtkLabel" id="status_label">
         <property name="xalign">0</property>
+        <property name="ellipsize">end</property>
+        <property name="max-width-chars">20</property>
         <property name="margin-start">6</property>
         <property name="margin-end">6</property>
         <property name="margin-top">2</property>

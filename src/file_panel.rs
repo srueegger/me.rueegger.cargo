@@ -119,6 +119,12 @@ mod imp {
             self.settings.set(gio::Settings::new(APP_ID)).unwrap();
             *self.current_path.borrow_mut() = glib::home_dir();
 
+            // The status line is ellipsized; the full text stays readable
+            self.status_label.connect_label_notify(|label| {
+                let text = label.label();
+                label.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+            });
+
             let obj = self.obj();
             obj.setup_column_factories();
             obj.setup_sorting();
