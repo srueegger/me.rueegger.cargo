@@ -131,8 +131,9 @@ enum OperationDialogs {
         alert.addButton(withTitle: String(localized: "Cancel"))
         let panel = PermissionsPanel(mode: parsePermissions(current), showsRecursive: isDir)
         alert.accessoryView = panel.view
-        guard await run(alert, in: window) == .alertFirstButtonReturn else { return nil }
-        return Permissions(mode: panel.mode, recursive: panel.recursive)
+        // An invalid numeric value applies nothing, as on Linux
+        guard await run(alert, in: window) == .alertFirstButtonReturn, let mode = panel.mode else { return nil }
+        return Permissions(mode: mode, recursive: panel.recursive)
     }
 
     private static func run(_ alert: NSAlert, in window: NSWindow?) async -> NSApplication.ModalResponse {
@@ -165,8 +166,8 @@ final class PermissionsPanel: NSObject, NSTextFieldDelegate {
     private var boxes: [NSButton] = []
     private let octal = NSTextField()
     private let recursiveBox = NSButton(checkboxWithTitle: String(localized: "Recurse into subdirectories"), target: nil, action: nil)
-    /// setuid, setgid and sticky bits are kept as they were.
-    private let specialBits: UInt32
+    /// setuid, setgid and sticky: kept unless a four-digit value changes them.
+    private var specialBits: UInt32
 
     private static let bits: [[UInt32]] = [
         [0o400, 0o200, 0o100],
@@ -225,8 +226,20 @@ final class PermissionsPanel: NSObject, NSTextFieldDelegate {
         recursiveBox.state == .on && !recursiveBox.isHidden
     }
 
-    var mode: UInt32 {
-        specialBits | matrixMode
+    /// The mode to apply: the numeric field, up to 0o7777 like
+    /// `chmod_dialog.rs`. nil while the field holds no valid value.
+    var mode: UInt32? {
+        guard let value = UInt32(octal.stringValue, radix: 8), value <= 0o7777 else { return nil }
+        return value
+    }
+
+    /// The numeric field; setting it acts like typing.
+    var octalValue: String {
+        get { octal.stringValue }
+        set {
+            octal.stringValue = newValue
+            applyOctal()
+        }
     }
 
     private var matrixMode: UInt32 {
@@ -244,8 +257,10 @@ final class PermissionsPanel: NSObject, NSTextFieldDelegate {
         showOctal()
     }
 
+    /// Three digits, or four when setuid, setgid or sticky is set.
     private func showOctal() {
-        octal.stringValue = String(matrixMode, radix: 8).leftPad(to: 3)
+        let value = specialBits | matrixMode
+        octal.stringValue = String(value, radix: 8).leftPad(to: specialBits == 0 ? 3 : 4)
     }
 
     @objc private func boxChanged() {
@@ -254,8 +269,12 @@ final class PermissionsPanel: NSObject, NSTextFieldDelegate {
 
     /// Typing octal digits sets the boxes.
     func controlTextDidChange(_ notification: Notification) {
-        let text = octal.stringValue
-        guard let value = UInt32(text, radix: 8), value <= 0o777 else { return }
+        applyOctal()
+    }
+
+    private func applyOctal() {
+        guard let value = mode else { return }
+        specialBits = value & 0o7000
         for (index, box) in boxes.enumerated() {
             box.state = value & Self.bits[index / 3][index % 3] != 0 ? .on : .off
         }
