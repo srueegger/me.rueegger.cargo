@@ -13,7 +13,9 @@
 #
 # Clicks between the steps (connect, upload, Site Manager, Quick Look) are
 # done by hand. The real sites.json and the system appearance stay untouched:
-# profiles come from CARGO_SITES_PATH, dark mode from a launch argument.
+# profiles come from CARGO_SITES_PATH, dark mode from a launch argument. The
+# app's preferences (window frame, sidebar, hidden files) are saved by
+# `prepare` and restored by `clean`. `launch` and `clean` quit a running Cargo.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,6 +40,12 @@ case "${1:-}" in
         multipass exec "$VM_NAME" -- bash /home/ubuntu/cargo/scripts/screenshots/vm-shoot.sh demo
         rm -rf "$WORK" /tmp/website
         mkdir -p "$WORK"
+        # Keep the real preferences; the debug build shares the bundle ID
+        if defaults export me.rueegger.cargo "$WORK/prefs.plist" 2>/dev/null; then
+            echo "saved preferences"
+        else
+            touch "$WORK/no-prefs"
+        fi
         multipass transfer -r "$VM_NAME":/tmp/website /tmp/website
         multipass transfer "$VM_NAME":/home/ubuntu/cargo-it-key "$WORK/demo-key"
         chmod 600 "$WORK/demo-key"
@@ -70,8 +78,14 @@ JSON
     clean)
         osascript -e 'tell application id "me.rueegger.cargo" to quit' 2>/dev/null || true
         multipass exec "$VM_NAME" -- bash /home/ubuntu/cargo/scripts/screenshots/vm-shoot.sh clean
+        if [ -f "$WORK/prefs.plist" ]; then
+            defaults delete me.rueegger.cargo 2>/dev/null || true
+            defaults import me.rueegger.cargo "$WORK/prefs.plist"
+            echo "restored preferences"
+        elif [ -f "$WORK/no-prefs" ]; then
+            defaults delete me.rueegger.cargo 2>/dev/null || true
+        fi
         rm -rf "$WORK" /tmp/website "${TMPDIR:-/tmp}"/cargo-preview
-        defaults delete me.rueegger.cargo 2>/dev/null || true
         echo cleaned
         ;;
     *)
