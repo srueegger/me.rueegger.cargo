@@ -2,10 +2,12 @@
 # Takes the Linux screenshots inside the VM: demo data on the test server,
 # the debug build under Xvfb, xdotool for the clicks, ImageMagick for the
 # captures. Called by scripts/vm-screenshots.sh; writes PNGs to $OUT.
+# `vm-shoot.sh demo` and `vm-shoot.sh clean` only prepare or remove the
+# server's demo data (used by scripts/mac-screenshots.sh).
 set -euo pipefail
 
 REPO=/home/ubuntu/cargo
-OUT="${1:-$REPO/docs/screenshots}"
+OUT="$REPO/docs/screenshots"
 S=/tmp/cargo-shots
 APP=~/build/src/cargo-app
 export DISPLAY=:99
@@ -18,7 +20,8 @@ demo_data() {
     printf '<!doctype html>\n<title>Example</title>\n' > /tmp/website/index.html
     printf 'body { margin: 0 }\n' > /tmp/website/style.css
     head -c 18432 /dev/urandom > /tmp/website/app.js
-    head -c 2457600 /dev/urandom > /tmp/website/images/hero.jpg
+    convert -size 960x600 gradient:'#62a0ea-#1a5fb4' -fill white -pointsize 72 \
+        -gravity center -annotate 0 'Example Website' /tmp/website/images/hero.jpg
     head -c 734003 /dev/urandom > /tmp/website/report-2026.pdf
     printf 'TODO: update the team page\n' > /tmp/website/notes.txt
     truncate -s 1536M /tmp/website/release-build.tar.gz
@@ -116,8 +119,14 @@ shoot() {   # $1 = light|dark
     x key Escape; sleep 1
 }
 
-trap cleanup EXIT
-mkdir -p "$OUT"
-demo_data
-shoot light
-shoot dark
+case "${1:-}" in
+    demo)  demo_data ;;
+    clean) cleanup ;;
+    *)
+        trap cleanup EXIT
+        mkdir -p "$OUT"
+        demo_data
+        shoot light
+        shoot dark
+        ;;
+esac
