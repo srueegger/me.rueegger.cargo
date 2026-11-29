@@ -306,11 +306,13 @@ The project has a product landing page served via GitHub Pages from the `docs/` 
 
 - **URL:** https://srueegger.github.io/me.rueegger.cargo/
 - **Source:** `docs/index.html` (single-file, no build step)
-- **Screenshots:** `docs/screenshots/` (copies of `screenshots/`)
+- **Screenshots:** `docs/screenshots/`, named `<linux|macos>-<view>-<light|dark>.png`; README, website and metainfo all use this folder
 - **Favicon:** `docs/favicon.svg` (copy of app icon)
 - **Languages:** Automatic detection (DE/EN) via JavaScript, same approach as flatpak.rueegger.dev
+- **Platforms:** a Linux/macOS switch (detected from the browser, choice kept in `localStorage`) swaps screenshots, feature cards and install steps; elements carry `data-platform`
+- **Screenshots on the page:** each is a light/dark slider (`.compare`, a range input over two stacked images)
 
-When updating screenshots, remember to copy them into `docs/screenshots/` as well.
+Linux screenshots: `scripts/vm-screenshots.sh` (debug build and test servers in the VM). macOS screenshots: `scripts/mac-screenshots.sh prepare|launch|shot|clean`; the clicks in between are manual.
 
 ## i18n / Translations
 

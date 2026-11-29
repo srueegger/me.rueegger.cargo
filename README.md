@@ -5,26 +5,24 @@ A native macOS app (alpha) is available as well, see [macOS (Alpha)](#macos-alph
 
 ## Screenshots
 
-### Dual-Pane File Browser
-Browse local and remote files side by side. Transfer files between your machine and a server with a clear, split-panel layout.
+The website shows every screenshot with a light/dark slider:
+[srueegger.github.io/me.rueegger.cargo](https://srueegger.github.io/me.rueegger.cargo/).
+
+### Linux (GNOME)
 
 | Light | Dark |
 |-------|------|
-| ![App Overview](screenshots/app-overview.png) | ![App Overview Dark](screenshots/app-overview-dark.png) |
+| ![Overview on Linux](docs/screenshots/linux-overview-light.png) | ![Overview on Linux, dark](docs/screenshots/linux-overview-dark.png) |
+| ![Site Manager on Linux](docs/screenshots/linux-site-manager-light.png) | ![Site Manager on Linux, dark](docs/screenshots/linux-site-manager-dark.png) |
+| ![Conflict dialog on Linux](docs/screenshots/linux-conflict-light.png) | ![Conflict dialog on Linux, dark](docs/screenshots/linux-conflict-dark.png) |
 
-### Site Manager
-Save and organize your server connections. Supports FTP, FTPS, and SFTP with password, SSH key, or agent authentication.
-
-| Light | Dark |
-|-------|------|
-| ![Site Manager](screenshots/site-manager.png) | ![Site Manager Dark](screenshots/site-manager-dark.png) |
-
-### Overwrite Confirmation
-When a file already exists at the destination, choose how to handle conflicts — overwrite, skip, rename, or apply a rule to the entire queue.
+### macOS (Alpha)
 
 | Light | Dark |
 |-------|------|
-| ![Overwrite Dialog](screenshots/overwrite-dialog.png) | ![Overwrite Dialog Dark](screenshots/overwrite-dialog-dark.png) |
+| ![Overview on macOS](docs/screenshots/macos-overview-light.png) | ![Overview on macOS, dark](docs/screenshots/macos-overview-dark.png) |
+| ![Site Manager on macOS](docs/screenshots/macos-site-manager-light.png) | ![Site Manager on macOS, dark](docs/screenshots/macos-site-manager-dark.png) |
+| ![Quick Look from the server](docs/screenshots/macos-quicklook-light.png) | ![Quick Look from the server, dark](docs/screenshots/macos-quicklook-dark.png) |
 
 ## Features
 

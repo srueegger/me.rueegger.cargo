@@ -26,6 +26,21 @@
 
   <launchable type="desktop-id">me.rueegger.cargo.desktop</launchable>
 
+  <screenshots>
+    <screenshot type="default">
+      <caption>Local and remote files side by side, with the transfer queue</caption>
+      <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-overview-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Site Manager with saved connections</caption>
+      <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-site-manager-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Choosing what happens when a file already exists</caption>
+      <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-conflict-light.png</image>
+    </screenshot>
+  </screenshots>
+
   <url type="homepage">https://github.com/srueegger/me.rueegger.cargo</url>
   <url type="bugtracker">https://github.com/srueegger/me.rueegger.cargo/issues</url>
   <url type="vcs-browser">https://github.com/srueegger/me.rueegger.cargo</url>
