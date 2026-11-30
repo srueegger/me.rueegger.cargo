@@ -52,6 +52,24 @@ flatpak install rueegger-dev me.rueegger.cargo
 
 Builds are available for x86_64 and ARM (aarch64) and use the GNOME 51 runtime.
 
+<!--
+Publish this section once the FlatPark pull request for me.rueegger.cargo
+is merged (package files: packaging/flatpark/me.rueegger.cargo/).
+
+### From FlatPark
+
+Cargo is also available from [FlatPark](https://flatpark.org/apps/me.rueegger.cargo/),
+which installs the official Linux archive attached to each GitHub release
+(`Cargo-<version>-linux-<arch>.tar.xz`):
+
+```bash
+flatpak remote-add --if-not-exists --user flatpark https://dl.flatpark.org/flatpark.flatpakrepo
+flatpak install --user flatpark me.rueegger.cargo
+```
+
+Both sources install the same app ID; use one of them.
+-->
+
 ### macOS (Alpha)
 
 A native macOS app (SwiftUI, Apple Silicon, macOS 15 or newer) shares the
