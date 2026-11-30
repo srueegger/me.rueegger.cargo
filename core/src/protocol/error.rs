@@ -8,6 +8,8 @@
 
 use thiserror::Error;
 
+use super::Interruption;
+
 #[derive(Error, Debug)]
 pub enum ProtocolError {
     #[error("Connection failed: {0}")]
@@ -36,6 +38,10 @@ pub enum ProtocolError {
 
     #[error("Timeout: {0}")]
     Timeout(String),
+
+    /// The transfer stopped because its `TransferControl` asked for it.
+    #[error("Transfer interrupted")]
+    Interrupted(Interruption),
 
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),

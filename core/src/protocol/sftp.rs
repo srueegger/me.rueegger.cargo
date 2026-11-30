@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 
 use super::{
     AuthMethod, ConnectionConfig, ProgressSender, Protocol, ProtocolError, ProtocolType,
-    RemoteEntry, Result, TransferProgress,
+    RemoteEntry, Result, TransferControl, TransferProgress,
 };
 
 struct SshHandler;
@@ -246,8 +246,14 @@ impl Protocol for SftpProtocol {
         &self,
         remote_path: &str,
         local_path: &Path,
+        offset: u64,
         progress: Option<ProgressSender>,
+        _control: &TransferControl,
     ) -> Result<()> {
+        if offset != 0 {
+            // Resuming arrives with the transfer connection work (task 3).
+            return Err(ProtocolError::TransferFailed("resume not supported".into()));
+        }
         let sftp = self.sftp()?;
         let sftp = sftp.lock().await;
 
@@ -326,8 +332,14 @@ impl Protocol for SftpProtocol {
         &self,
         local_path: &Path,
         remote_path: &str,
+        offset: u64,
         progress: Option<ProgressSender>,
+        _control: &TransferControl,
     ) -> Result<()> {
+        if offset != 0 {
+            // Resuming arrives with the transfer connection work (task 3).
+            return Err(ProtocolError::TransferFailed("resume not supported".into()));
+        }
         let sftp = self.sftp()?;
         let sftp = sftp.lock().await;
 

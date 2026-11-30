@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::connection::{runtime, ConnectionHandle};
-use crate::protocol::{ProtocolError, TransferProgress};
+use crate::protocol::{ProtocolError, TransferControl, TransferProgress};
 use crate::transfer::{
     local_file_info, remote_file_exists, should_transfer, ConflictAction, ConflictResolution,
     Direction, Status, TransferId, TransferRequest,
@@ -253,8 +253,8 @@ impl TransferQueue {
             }
         });
         let result = match request.direction {
-            Direction::Upload => self.conn.upload(&local_path, &remote_path, Some(tx)).await,
-            Direction::Download => self.conn.download(&remote_path, &local_path, Some(tx)).await,
+            Direction::Upload => self.conn.upload(&local_path, &remote_path, 0, Some(tx), TransferControl::new()).await,
+            Direction::Download => self.conn.download(&remote_path, &local_path, 0, Some(tx), TransferControl::new()).await,
         };
         // All progress events arrive before the final status.
         let _ = forward.await;

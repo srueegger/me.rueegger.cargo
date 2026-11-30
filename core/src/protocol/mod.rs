@@ -13,8 +13,12 @@ pub mod sftp;
 mod tests;
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use tokio::sync::Notify;
 
 pub use error::{ProtocolError, Result};
 
@@ -91,6 +95,110 @@ pub struct TransferProgress {
 /// Sender type for progress updates during transfers.
 pub type ProgressSender = async_channel::Sender<TransferProgress>;
 
+/// Why a running transfer was asked to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interruption {
+    Pause,
+    Cancel,
+}
+
+const RUN: u8 = 0;
+const PAUSE: u8 = 1;
+const CANCEL: u8 = 2;
+
+#[derive(Default)]
+struct ControlState {
+    state: AtomicU8,
+    notify: Notify,
+}
+
+/// Shared switch that lets a frontend pause or cancel a running transfer.
+///
+/// Clones share the same state. The transfer loop checks `requested()` before
+/// every chunk and races blocking reads and writes against `interrupted()`.
+/// A cancel overrides an earlier pause; a later pause does not undo a cancel.
+#[derive(Clone, Default)]
+pub struct TransferControl(Arc<ControlState>);
+
+impl TransferControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ask the transfer to stop and keep its partial file.
+    pub fn pause(&self) {
+        let _ = self.0.state.compare_exchange(RUN, PAUSE, Ordering::SeqCst, Ordering::SeqCst);
+        self.0.notify.notify_waiters();
+    }
+
+    /// Ask the transfer to stop for good.
+    pub fn cancel(&self) {
+        self.0.state.store(CANCEL, Ordering::SeqCst);
+        self.0.notify.notify_waiters();
+    }
+
+    /// The pending interruption, `None` while the transfer may go on.
+    pub fn requested(&self) -> Option<Interruption> {
+        match self.0.state.load(Ordering::SeqCst) {
+            PAUSE => Some(Interruption::Pause),
+            CANCEL => Some(Interruption::Cancel),
+            _ => None,
+        }
+    }
+
+    /// Resolves once a pause or cancel is requested, for `tokio::select!`.
+    pub async fn interrupted(&self) -> Interruption {
+        loop {
+            // Register before checking, so a request between the check and
+            // the await still wakes us.
+            let notified = self.0.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(interruption) = self.requested() {
+                return interruption;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Minimum time between two progress events of one transfer.
+pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Sends progress events at most every `PROGRESS_INTERVAL`, plus a final one.
+pub struct ProgressThrottle {
+    tx: Option<ProgressSender>,
+    total: Option<u64>,
+    last_sent: Option<Instant>,
+}
+
+impl ProgressThrottle {
+    pub fn new(tx: Option<ProgressSender>, total: Option<u64>) -> Self {
+        Self { tx, total, last_sent: None }
+    }
+
+    /// Report the bytes transferred so far; dropped if the last event was
+    /// sent less than `PROGRESS_INTERVAL` ago.
+    pub fn report(&mut self, transferred: u64) {
+        if self.last_sent.is_some_and(|t| t.elapsed() < PROGRESS_INTERVAL) {
+            return;
+        }
+        self.send(transferred);
+    }
+
+    /// Always send one last event, e.g. when the transfer completes.
+    pub fn finish(&mut self, transferred: u64) {
+        self.send(transferred);
+    }
+
+    fn send(&mut self, transferred: u64) {
+        self.last_sent = Some(Instant::now());
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(TransferProgress { bytes_transferred: transferred, total_bytes: self.total });
+        }
+    }
+}
+
 /// The core protocol trait. All file transfer protocols implement this.
 ///
 /// To add a new protocol, implement this trait for your protocol struct.
@@ -116,19 +224,31 @@ pub trait Protocol: Send + Sync {
     async fn change_dir(&mut self, path: &str) -> Result<()>;
 
     /// Download a file from the remote server to a local path.
+    ///
+    /// `offset == 0` rewrites the local file. Otherwise the local file is
+    /// continued from `offset` with the remote data from `offset` on, and
+    /// progress starts at `offset`. Stops with `ProtocolError::Interrupted`
+    /// when `control` asks for it.
     async fn download(
         &self,
         remote_path: &str,
         local_path: &Path,
+        offset: u64,
         progress: Option<ProgressSender>,
+        control: &TransferControl,
     ) -> Result<()>;
 
     /// Upload a file from a local path to the remote server.
+    ///
+    /// Same offset and control semantics as `download`, with the remote file
+    /// continued from `offset`.
     async fn upload(
         &self,
         local_path: &Path,
         remote_path: &str,
+        offset: u64,
         progress: Option<ProgressSender>,
+        control: &TransferControl,
     ) -> Result<()>;
 
     /// Create a directory on the remote server.

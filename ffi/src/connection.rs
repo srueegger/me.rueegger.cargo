@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cargo_core::connection::{runtime, ConnectionHandle};
+use cargo_core::protocol::TransferControl;
 use cargo_core::sites::SiteProfile;
 use cargo_core::transfer::Selection;
 
@@ -78,7 +79,7 @@ impl FfiConnection {
 
     /// Download one file without progress reports (e.g. for Quick Look).
     pub async fn download(&self, remote: String, local: String) -> Result<(), FfiError> {
-        Ok(self.handle.download(&remote, Path::new(&local), None).await?)
+        Ok(self.handle.download(&remote, Path::new(&local), 0, None, TransferControl::new()).await?)
     }
 
     pub async fn disconnect(&self) -> Result<(), FfiError> {

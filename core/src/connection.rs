@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex as TokioMutex;
 
-use crate::protocol::{self, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry};
+use crate::protocol::{
+    self, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry, TransferControl,
+};
 
 /// Global tokio runtime shared across all connections and transfer queues.
 pub fn runtime() -> &'static Runtime {
@@ -123,12 +125,15 @@ impl ConnectionHandle {
             .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
     }
 
-    /// Download a file from the remote server.
+    /// Download a file from the remote server. `offset` and `control` as in
+    /// `Protocol::download`.
     pub async fn download(
         &self,
         remote_path: &str,
         local_path: &Path,
+        offset: u64,
         progress: Option<ProgressSender>,
+        control: TransferControl,
     ) -> Result<(), ProtocolError> {
         let (tx, rx) = async_channel::bounded(1);
         let proto = self.protocol.clone();
@@ -138,7 +143,7 @@ impl ConnectionHandle {
         self.rt_handle.spawn(async move {
             let p = proto.lock().await;
             let _ = tx
-                .send(p.download(&remote_path, &local_path, progress).await)
+                .send(p.download(&remote_path, &local_path, offset, progress, &control).await)
                 .await;
         });
 
@@ -147,12 +152,15 @@ impl ConnectionHandle {
             .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
     }
 
-    /// Upload a file to the remote server.
+    /// Upload a file to the remote server. `offset` and `control` as in
+    /// `Protocol::upload`.
     pub async fn upload(
         &self,
         local_path: &Path,
         remote_path: &str,
+        offset: u64,
         progress: Option<ProgressSender>,
+        control: TransferControl,
     ) -> Result<(), ProtocolError> {
         let (tx, rx) = async_channel::bounded(1);
         let proto = self.protocol.clone();
@@ -162,7 +170,7 @@ impl ConnectionHandle {
         self.rt_handle.spawn(async move {
             let p = proto.lock().await;
             let _ = tx
-                .send(p.upload(&local_path, &remote_path, progress).await)
+                .send(p.upload(&local_path, &remote_path, offset, progress, &control).await)
                 .await;
         });
 
@@ -298,5 +306,31 @@ impl ConnectionHandle {
 
     pub fn set_current_dir(&self, dir: String) {
         *self.current_dir.lock().unwrap() = dir;
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::*;
+    use crate::protocol::Interruption;
+    use crate::testing::MemoryProtocol;
+
+    #[test]
+    fn handle_passes_offset_and_control_through() {
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"0123456789", 100);
+        let conn = ConnectionHandle::from_protocol(Box::new(server.handle()), "t@mem".into(), "/".into());
+        let dir = std::env::temp_dir().join(format!("cargo-conn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = dir.join("a.txt");
+        std::fs::write(&local, b"0123").unwrap();
+        let rt = runtime();
+        rt.block_on(conn.download("/srv/a.txt", &local, 4, None, TransferControl::new())).unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), b"0123456789");
+
+        let control = TransferControl::new();
+        control.cancel();
+        let result = rt.block_on(conn.upload(&local, "/srv/b.txt", 0, None, control));
+        assert!(matches!(result, Err(ProtocolError::Interrupted(Interruption::Cancel))), "{result:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
