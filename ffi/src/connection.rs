@@ -131,9 +131,12 @@ impl FfiConnection {
 #[uniffi::export]
 pub fn test_memory_connection() -> Arc<FfiConnection> {
     let server = cargo_core::testing::MemoryProtocol::new().with_dir("/srv");
-    FfiConnection::from_handle(ConnectionHandle::from_protocol(
+    // The transfer queue opens its own connection to the same server.
+    let sibling = server.handle();
+    FfiConnection::from_handle(ConnectionHandle::from_protocol_with_factory(
         Box::new(server),
         "test@memory".into(),
         "/".into(),
+        Arc::new(move || Box::new(sibling.handle())),
     ))
 }

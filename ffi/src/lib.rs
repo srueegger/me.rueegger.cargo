@@ -164,7 +164,13 @@ mod tests {
         std::fs::write(&file, b"hello").unwrap();
 
         let server = MemoryProtocol::new().with_dir("/srv");
-        let handle = ConnectionHandle::from_protocol(Box::new(server.handle()), "t@mem".into(), "/".into());
+        let sibling = server.handle();
+        let handle = ConnectionHandle::from_protocol_with_factory(
+            Box::new(server.handle()),
+            "t@mem".into(),
+            "/".into(),
+            Arc::new(move || Box::new(sibling.handle())),
+        );
         let connection = FfiConnection::from_handle(handle);
         let (tx, drained) = mpsc::channel();
         let observer = Arc::new(Recorder { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });

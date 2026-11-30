@@ -37,3 +37,7 @@ dirs = "7.0"
 # Utilities
 thiserror = "2.0"
 log = "0.4"
+
+[dev-dependencies]
+# Paused time for the idle-timeout test; adds no crate to Cargo.lock.
+tokio = { version = "1.49", features = ["test-util"] }

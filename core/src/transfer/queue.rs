@@ -16,10 +16,16 @@
 //! round. A round ends when no queued item is left: then
 //! [`TransferObserver::queue_drained`] fires and the remembered answer is
 //! forgotten.
+//!
+//! Transfers and their conflict checks run over a connection of the queue's
+//! own, so the browse connection stays free for listings. The queue opens it
+//! on the first transfer and closes it [`IDLE_DISCONNECT`] after a round
+//! ended without a new one starting.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use crate::connection::{runtime, ConnectionHandle};
 use crate::protocol::{ProtocolError, TransferControl, TransferProgress};
@@ -73,17 +79,29 @@ struct State {
     policy: Option<ConflictAction>,
     /// Results of the current round.
     round: QueueSummary,
+    /// Closes the transfer connection after a round; a new round aborts it.
+    idle_timer: Option<tokio::task::AbortHandle>,
 }
 
 /// Process-wide, so ids stay unique when a frontend mirrors several queues
 /// (e.g. a finishing queue of a closed connection next to a new one).
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// How long the transfer connection stays open after a round. Many servers
+/// drop idle connections; closing it first avoids a dead one.
+pub const IDLE_DISCONNECT: Duration = Duration::from_secs(60);
+
 pub struct TransferQueue {
+    /// The browse connection the queue belongs to.
     conn: Arc<ConnectionHandle>,
+    /// The queue's own connection, opened from `conn` on demand.
+    transfer_conn: tokio::sync::Mutex<Option<Arc<ConnectionHandle>>>,
     observer: Arc<dyn TransferObserver>,
     resolver: Arc<dyn ConflictResolver>,
     state: Mutex<State>,
+    /// Where the queue's tasks run: the runtime it was created on, else the
+    /// core's own.
+    rt: tokio::runtime::Handle,
 }
 
 impl TransferQueue {
@@ -94,13 +112,16 @@ impl TransferQueue {
     ) -> Arc<Self> {
         Arc::new(Self {
             conn,
+            transfer_conn: tokio::sync::Mutex::new(None),
             observer,
             resolver,
             state: Mutex::new(State::default()),
+            rt: tokio::runtime::Handle::try_current().unwrap_or_else(|_| runtime().handle().clone()),
         })
     }
 
-    /// The connection this queue transfers over.
+    /// The browse connection this queue belongs to. Transfers run over a
+    /// connection of their own, opened from it.
     pub fn connection(&self) -> &Arc<ConnectionHandle> {
         &self.conn
     }
@@ -141,12 +162,15 @@ impl TransferQueue {
             let start = !state.running && !ids.is_empty();
             if start {
                 state.running = true;
+                if let Some(timer) = state.idle_timer.take() {
+                    timer.abort();
+                }
             }
             start
         };
         if start {
             let queue = self.clone();
-            runtime().spawn(async move { queue.run().await });
+            self.rt.spawn(async move { queue.run().await });
         }
         ids
     }
@@ -180,6 +204,10 @@ impl TransferQueue {
                         // Under the lock: a round started by a concurrent
                         // enqueue can only report after this one ended.
                         self.observer.queue_drained(std::mem::take(&mut state.round));
+                        let timer = self.rt.spawn(close_when_idle(Arc::downgrade(&self)));
+                        if let Some(old) = state.idle_timer.replace(timer.abort_handle()) {
+                            old.abort();
+                        }
                         None
                     }
                 }
@@ -210,12 +238,46 @@ impl TransferQueue {
         }
     }
 
+    /// The queue's own connection: opened on first use and replaced when
+    /// the protocol reports it lost. There is no fallback to the browse
+    /// connection: an error here fails the transfer.
+    async fn transfer_connection(&self) -> Result<Arc<ConnectionHandle>, ProtocolError> {
+        let mut slot = self.transfer_conn.lock().await;
+        if let Some(conn) = slot.as_ref() {
+            if conn.is_connected() {
+                return Ok(conn.clone());
+            }
+        }
+        // A lost connection is dropped, not disconnected: it has nothing
+        // left to close cleanly.
+        *slot = None;
+        let conn = Arc::new(self.conn.open_sibling().await?);
+        *slot = Some(conn.clone());
+        Ok(conn)
+    }
+
+    /// Close the transfer connection unless a new round has started.
+    async fn close_idle_connection(&self) {
+        // Holding the slot keeps a new round from picking up the
+        // connection while it is closed; that round opens a new one.
+        let mut slot = self.transfer_conn.lock().await;
+        if self.is_running() {
+            return;
+        }
+        if let Some(conn) = slot.take() {
+            if let Err(e) = conn.disconnect().await {
+                log::debug!("Closing the idle transfer connection failed: {e}");
+            }
+        }
+    }
+
     /// Conflict check and transfer. `Ok(false)` = skipped.
     async fn process(&self, id: TransferId, request: &TransferRequest) -> Result<bool, ProtocolError> {
         let mut local_path = request.local_path.clone();
         let mut remote_path = request.remote_path.clone();
+        let conn = self.transfer_connection().await?;
 
-        if let Some((dest_size, dest_modified)) = self.existing_destination(request).await {
+        if let Some((dest_size, dest_modified)) = self.existing_destination(&conn, request).await {
             let remembered = self.state.lock().unwrap().policy;
             let action = match remembered {
                 Some(action) => action,
@@ -229,7 +291,7 @@ impl TransferQueue {
                     None => ConflictAction::Skip,
                 },
             };
-            let (source_size, source_modified) = self.source_info(request).await;
+            let (source_size, source_modified) = self.source_info(&conn, request).await;
             let dest = match request.direction {
                 Direction::Upload => remote_path.clone(),
                 Direction::Download => local_path.display().to_string(),
@@ -253,8 +315,8 @@ impl TransferQueue {
             }
         });
         let result = match request.direction {
-            Direction::Upload => self.conn.upload(&local_path, &remote_path, 0, Some(tx), TransferControl::new()).await,
-            Direction::Download => self.conn.download(&remote_path, &local_path, 0, Some(tx), TransferControl::new()).await,
+            Direction::Upload => conn.upload(&local_path, &remote_path, 0, Some(tx), TransferControl::new()).await,
+            Direction::Download => conn.download(&remote_path, &local_path, 0, Some(tx), TransferControl::new()).await,
         };
         // All progress events arrive before the final status.
         let _ = forward.await;
@@ -267,9 +329,13 @@ impl TransferQueue {
     /// unknown metadata, so the conflict question protects it instead of an
     /// upload overwriting it unasked. Without a connection the upload fails
     /// on its own, so there is nothing to ask about.
-    async fn existing_destination(&self, request: &TransferRequest) -> Option<(Option<u64>, Option<i64>)> {
+    async fn existing_destination(
+        &self,
+        conn: &ConnectionHandle,
+        request: &TransferRequest,
+    ) -> Option<(Option<u64>, Option<i64>)> {
         match request.direction {
-            Direction::Upload => match self.conn.list_dir(remote_parent(&request.remote_path)).await {
+            Direction::Upload => match conn.list_dir(remote_parent(&request.remote_path)).await {
                 Ok(entries) => {
                     remote_file_exists(&entries, &request.filename).map(|e| (Some(e.size), e.modified))
                 }
@@ -286,16 +352,25 @@ impl TransferQueue {
         }
     }
 
-    async fn source_info(&self, request: &TransferRequest) -> (u64, Option<i64>) {
+    async fn source_info(&self, conn: &ConnectionHandle, request: &TransferRequest) -> (u64, Option<i64>) {
         match request.direction {
             Direction::Upload => local_file_info(&request.local_path).unwrap_or((0, None)),
-            Direction::Download => match self.conn.list_dir(remote_parent(&request.remote_path)).await {
+            Direction::Download => match conn.list_dir(remote_parent(&request.remote_path)).await {
                 Ok(entries) => remote_file_exists(&entries, &request.filename)
                     .map(|e| (e.size, e.modified))
                     .unwrap_or((0, None)),
                 Err(_) => (0, None),
             },
         }
+    }
+}
+
+/// The idle timer started at the end of a round. Holds the queue weakly: a
+/// dropped queue takes its connection with it.
+async fn close_when_idle(queue: Weak<TransferQueue>) {
+    tokio::time::sleep(IDLE_DISCONNECT).await;
+    if let Some(queue) = queue.upgrade() {
+        queue.close_idle_connection().await;
     }
 }
 
@@ -314,7 +389,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::connection::ConnectionHandle;
+    use crate::connection::{ConnectionHandle, ProtocolFactory};
     use crate::testing::MemoryProtocol;
     use crate::transfer::{ConflictAction, ConflictResolution, Direction, Status, TransferId, TransferRequest};
 
@@ -389,12 +464,21 @@ mod tests {
     }
 
     fn fixture(server: MemoryProtocol, answers: Vec<Option<ConflictResolution>>, gate: Option<Arc<tokio::sync::Notify>>) -> Fixture {
+        let sibling = server.clone();
+        let factory: ProtocolFactory = Arc::new(move || Box::new(sibling.handle()));
+        fixture_with(server, answers, gate, factory)
+    }
+
+    /// Like `fixture`; `factory` builds the queue's transfer connection.
+    /// The browse connection has gone through `connect`, like a real one.
+    fn fixture_with(server: MemoryProtocol, answers: Vec<Option<ConflictResolution>>, gate: Option<Arc<tokio::sync::Notify>>, factory: ProtocolFactory) -> Fixture {
         let local = std::env::temp_dir().join(format!("cargo-queue-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&local).unwrap();
         let (tx, drained) = mpsc::channel();
         let observer = Arc::new(RecordingObserver { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
         let resolver = Arc::new(ScriptedResolver { answers: Mutex::new(answers.into()), calls: AtomicUsize::new(0), gate });
-        let conn = Arc::new(ConnectionHandle::from_protocol(Box::new(server.handle()), "t".into(), "/".into()));
+        let browse = server.connected_handle().expect("browse connection");
+        let conn = Arc::new(ConnectionHandle::from_protocol_with_factory(Box::new(browse), "t".into(), "/".into(), factory));
         let queue = TransferQueue::new(conn, observer.clone(), resolver.clone());
         Fixture { queue, server, observer, resolver, drained, local }
     }
@@ -410,6 +494,21 @@ mod tests {
         }
         fn wait_drained(&self) -> QueueSummary {
             self.drained.recv_timeout(Duration::from_secs(10)).expect("queue drained")
+        }
+        /// `wait_drained` for tests on a (paused) tokio runtime: polls in
+        /// small sleeps, so paused time never jumps to a far-away timer.
+        async fn wait_drained_async(&self) -> QueueSummary {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Ok(summary) = self.drained.try_recv() {
+                    return summary;
+                }
+                assert!(std::time::Instant::now() < deadline, "queue did not drain");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        fn transfer_conn(&self) -> Option<Arc<ConnectionHandle>> {
+            runtime().block_on(self.queue.transfer_conn.lock()).clone()
         }
     }
 
@@ -602,5 +701,135 @@ mod tests {
         ids.sort_by_key(|i| i.0);
         assert_eq!(cleared, ids);
         assert!(f.queue.clear_finished().is_empty());
+    }
+
+    #[test]
+    fn transfer_connection_opens_lazily() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        assert_eq!(f.server.connect_count(), 1, "no second login before the first transfer");
+        assert!(f.transfer_conn().is_none());
+        f.queue.enqueue(vec![f.upload("a.txt", b"1"), f.upload("b.txt", b"2")]);
+        assert_eq!(f.wait_drained().uploads_completed, 2);
+        assert_eq!(f.server.connect_count(), 2, "both transfers of the round share one connection");
+        // The next round within the idle time reuses it as well.
+        f.queue.enqueue(vec![f.upload("c.txt", b"3")]);
+        f.wait_drained();
+        assert_eq!(f.server.connect_count(), 2);
+        assert!(f.queue.connection().is_connected(), "connection() stays the browse handle");
+    }
+
+    #[test]
+    fn browsing_is_not_blocked_by_transfer() {
+        // 64 steps of 4 KB at 30 ms: about 2 s.
+        let server = MemoryProtocol::new().with_dir("/srv");
+        server.set_chunk_delay(Duration::from_millis(30));
+        let f = fixture(server, vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &vec![1u8; 256 * 1024])]);
+        let started = std::time::Instant::now();
+        while !f.observer.events.lock().unwrap().iter().any(|e| matches!(e, Event::Progress(..))) {
+            assert!(started.elapsed() < Duration::from_secs(5), "transfer did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let listed = std::time::Instant::now();
+        let entries = runtime().block_on(f.queue.connection().list_dir("/")).unwrap();
+        assert!(listed.elapsed() < Duration::from_millis(200), "listing took {:?}", listed.elapsed());
+        assert!(entries.iter().any(|e| e.name == "srv"));
+        assert!(f.observer.final_status(ids[0]).is_none(), "transfer still running while listing");
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Completed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_transfer_connection_is_closed() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        f.queue.enqueue(vec![f.upload("a.txt", b"1")]);
+        f.wait_drained_async().await;
+        let transfer = f.queue.transfer_conn.lock().await.clone().expect("transfer connection open");
+        assert!(transfer.is_connected());
+        assert_eq!(f.server.connect_count(), 2);
+
+        tokio::time::advance(IDLE_DISCONNECT - Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(f.queue.transfer_conn.lock().await.is_some(), "closed before the idle time ran out");
+        assert!(transfer.is_connected());
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while transfer.is_connected() {
+            assert!(std::time::Instant::now() < deadline, "idle transfer connection stays open");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(f.queue.transfer_conn.lock().await.is_none());
+        assert!(f.queue.connection().is_connected(), "the browse handle stays connected");
+
+        let ids = f.queue.enqueue(vec![f.upload("b.txt", b"2")]);
+        f.wait_drained_async().await;
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Completed));
+        assert_eq!(f.server.connect_count(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_round_cancels_idle_timer() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        f.queue.enqueue(vec![f.upload("a.txt", b"1")]);
+        f.wait_drained_async().await;
+        tokio::time::advance(Duration::from_secs(40)).await;
+        f.queue.enqueue(vec![f.upload("b.txt", b"2")]);
+        f.wait_drained_async().await;
+        let transfer = f.queue.transfer_conn.lock().await.clone().expect("transfer connection open");
+        // 70 s after the first round, but only 30 s after the second.
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::task::yield_now().await;
+        assert!(f.queue.transfer_conn.lock().await.is_some(), "the first round's timer closed it");
+        assert!(transfer.is_connected());
+        assert_eq!(f.server.connect_count(), 2);
+    }
+
+    #[test]
+    fn stale_transfer_connection_is_replaced() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        f.queue.enqueue(vec![f.upload("a.txt", b"1")]);
+        f.wait_drained();
+        let transfer = f.transfer_conn().expect("transfer connection open");
+        runtime().block_on(transfer.disconnect()).unwrap();
+        assert!(!transfer.is_connected());
+
+        let ids = f.queue.enqueue(vec![f.upload("b.txt", b"2")]);
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert_eq!(f.server.connect_count(), 3);
+        assert!(f.transfer_conn().unwrap().is_connected());
+    }
+
+    #[test]
+    fn sibling_open_failure_fails_item() {
+        let refusing = MemoryProtocol::new();
+        refusing.set_offline(true);
+        let factory: ProtocolFactory = Arc::new(move || Box::new(refusing.handle()));
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 1);
+        let f = fixture_with(server, vec![answer(ConflictAction::Overwrite, false)], None, factory);
+        let ids = f.queue.enqueue(vec![f.upload("a.txt", b"new")]);
+        let summary = f.wait_drained();
+        let (status, error) = f.observer.final_status(ids[0]).unwrap();
+        assert_eq!(status, Status::Failed);
+        assert!(error.unwrap_or_default().contains("server offline"));
+        assert_eq!(summary.failed, 1);
+        // No fallback to the browse connection: nothing was asked or written.
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(f.server.file("/srv/a.txt").as_deref(), Some(&b"old"[..]));
+        assert!(f.transfer_conn().is_none());
+    }
+
+    #[test]
+    fn browse_disconnect_keeps_transfers_running() {
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 1);
+        let f = fixture(server, vec![answer(ConflictAction::Overwrite, false)], None);
+        runtime().block_on(f.queue.connection().disconnect()).unwrap();
+        let ids = f.queue.enqueue(vec![f.upload("a.txt", b"new")]);
+        f.wait_drained();
+        // The conflict check listed /srv over the transfer connection.
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Completed));
+        assert_eq!(f.server.file("/srv/a.txt").as_deref(), Some(&b"new"[..]));
     }
 }

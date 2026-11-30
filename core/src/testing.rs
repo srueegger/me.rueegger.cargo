@@ -36,13 +36,16 @@ struct State {
     offline: bool,
     listing_fails: bool,
     chunk_delay: Option<Duration>,
+    connects: usize,
 }
 
 /// In-memory server. Clones share the same state, so a test can keep one
-/// handle while another one sits inside a `ConnectionHandle`.
+/// handle while another one sits inside a `ConnectionHandle`. Each handle
+/// is a connection of its own: `disconnect` ends only that one.
 #[derive(Clone)]
 pub struct MemoryProtocol {
     state: Arc<Mutex<State>>,
+    connected: bool,
 }
 
 fn parent(path: &str) -> &str {
@@ -64,7 +67,7 @@ impl MemoryProtocol {
     pub fn new() -> Self {
         let mut state = State::default();
         state.nodes.insert("/".into(), Node::Dir);
-        Self { state: Arc::new(Mutex::new(state)) }
+        Self { state: Arc::new(Mutex::new(state)), connected: true }
     }
 
     pub fn with_dir(self, path: &str) -> Self {
@@ -80,8 +83,30 @@ impl MemoryProtocol {
         self
     }
 
+    /// Another connection to the same server.
     pub fn handle(&self) -> MemoryProtocol {
-        self.clone()
+        Self { state: self.state.clone(), connected: true }
+    }
+
+    /// A handle that went through `connect`, like a frontend's browse
+    /// connection. Fails while the server is offline.
+    pub fn connected_handle(&self) -> Result<MemoryProtocol> {
+        self.count_connect()?;
+        Ok(self.handle())
+    }
+
+    /// How often `connect` was called, over all handles of this server.
+    pub fn connect_count(&self) -> usize {
+        self.state.lock().unwrap().connects
+    }
+
+    fn count_connect(&self) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.connects += 1;
+        if state.offline {
+            return Err(ProtocolError::ConnectionFailed("server offline".into()));
+        }
+        Ok(())
     }
 
     pub fn file(&self, path: &str) -> Option<Vec<u8>> {
@@ -151,6 +176,9 @@ impl MemoryProtocol {
     }
 
     fn online(&self) -> Result<std::sync::MutexGuard<'_, State>> {
+        if !self.connected {
+            return Err(ProtocolError::NotConnected);
+        }
         let state = self.state.lock().unwrap();
         if state.offline {
             return Err(ProtocolError::ConnectionFailed("server offline".into()));
@@ -162,15 +190,18 @@ impl MemoryProtocol {
 #[async_trait]
 impl Protocol for MemoryProtocol {
     async fn connect(&mut self, _config: &ConnectionConfig, _verifier: Arc<dyn HostKeyVerifier>) -> Result<()> {
-        self.online().map(|_| ())
+        self.count_connect()?;
+        self.connected = true;
+        Ok(())
     }
 
     async fn disconnect(&mut self) -> Result<()> {
+        self.connected = false;
         Ok(())
     }
 
     fn is_connected(&self) -> bool {
-        true
+        self.connected
     }
 
     async fn list_dir(&self, path: &str) -> Result<Vec<RemoteEntry>> {

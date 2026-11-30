@@ -12,10 +12,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex as TokioMutex;
 
-use crate::host_keys::HostKeyVerifier;
+use crate::host_keys::{AcceptAll, HostKeyVerifier};
 use crate::protocol::{
-    self, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry, TransferControl,
+    self, AuthMethod, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry,
+    TransferControl,
 };
+
+/// Builds another protocol instance for `ConnectionHandle::open_sibling`
+/// when a handle has no `ConnectionConfig` (in-memory servers in tests).
+pub type ProtocolFactory = Arc<dyn Fn() -> Box<dyn Protocol> + Send + Sync>;
 
 /// Global tokio runtime shared across all connections and transfer queues.
 pub fn runtime() -> &'static Runtime {
@@ -30,11 +35,21 @@ pub fn runtime() -> &'static Runtime {
 /// works inside `glib::spawn_future_local()` or any other executor.
 ///
 /// The handle is `Send + Sync`; the GTK app holds it as `Rc<ConnectionHandle>`.
+///
+/// Operations on one handle run one after another. A second connection to
+/// the same server comes from [`ConnectionHandle::open_sibling`].
 pub struct ConnectionHandle {
     protocol: Arc<TokioMutex<Box<dyn Protocol>>>,
     rt_handle: tokio::runtime::Handle,
     host_label: String,
     current_dir: Mutex<String>,
+    /// Where the connection started, for siblings.
+    initial_dir: String,
+    /// What `open_sibling` connects with. The config holds the password or
+    /// passphrase; it lives only in memory.
+    config: Option<ConnectionConfig>,
+    factory: Option<ProtocolFactory>,
+    verifier: Arc<dyn HostKeyVerifier>,
 }
 
 impl ConnectionHandle {
@@ -54,9 +69,10 @@ impl ConnectionHandle {
             async_channel::bounded::<Result<Box<dyn Protocol>, ProtocolError>>(1);
 
         let config_clone = config.clone();
+        let verifier_clone = verifier.clone();
         handle.spawn(async move {
             let mut proto = protocol::create_protocol(config_clone.protocol);
-            let result = proto.connect(&config_clone, verifier).await.map(|()| proto);
+            let result = proto.connect(&config_clone, verifier_clone).await.map(|()| proto);
             let _ = tx.send(result).await;
         });
 
@@ -71,8 +87,8 @@ impl ConnectionHandle {
             async_channel::bounded::<Result<String, ProtocolError>>(1);
         let proto_clone = proto_arc.clone();
         handle.spawn(async move {
-            let p = proto_clone.lock().await;
-            let _ = dir_tx.send(p.get_current_dir().await).await;
+            let result = proto_clone.lock().await.get_current_dir().await;
+            let _ = dir_tx.send(result).await;
         });
 
         let initial_dir = dir_rx
@@ -84,18 +100,91 @@ impl ConnectionHandle {
             protocol: proto_arc,
             rt_handle: handle,
             host_label,
-            current_dir: Mutex::new(initial_dir),
+            current_dir: Mutex::new(initial_dir.clone()),
+            initial_dir,
+            config: Some(config),
+            factory: None,
+            verifier,
         })
     }
 
     /// Wrap a protocol that is already connected, e.g. an in-memory server
-    /// in tests or a connection a frontend established itself.
+    /// in tests or a connection a frontend established itself. Such a handle
+    /// cannot open siblings (`open_sibling` fails with `NotConnected`).
     pub fn from_protocol(protocol: Box<dyn Protocol>, host_label: String, initial_dir: String) -> Self {
+        Self::wrap(protocol, host_label, initial_dir, None)
+    }
+
+    /// Like `from_protocol`, with `factory` for `open_sibling`. The
+    /// factory's protocols are connected with a placeholder config and a
+    /// verifier that accepts every key, so they must not need either (an
+    /// in-memory server does not).
+    pub fn from_protocol_with_factory(
+        protocol: Box<dyn Protocol>,
+        host_label: String,
+        initial_dir: String,
+        factory: ProtocolFactory,
+    ) -> Self {
+        Self::wrap(protocol, host_label, initial_dir, Some(factory))
+    }
+
+    fn wrap(
+        protocol: Box<dyn Protocol>,
+        host_label: String,
+        initial_dir: String,
+        factory: Option<ProtocolFactory>,
+    ) -> Self {
         Self {
             protocol: Arc::new(TokioMutex::new(protocol)),
             rt_handle: runtime().handle().clone(),
             host_label,
-            current_dir: Mutex::new(initial_dir),
+            current_dir: Mutex::new(initial_dir.clone()),
+            initial_dir,
+            config: None,
+            factory,
+            verifier: Arc::new(AcceptAll),
+        }
+    }
+
+    /// Open a second connection to the same server: same config (or
+    /// factory), same host key verifier, starting in the same folder as
+    /// this one. The verifier is asked only about a key that is not stored
+    /// yet, so a key this connection just confirmed is not asked about
+    /// again.
+    pub async fn open_sibling(&self) -> Result<ConnectionHandle, ProtocolError> {
+        if let Some(config) = &self.config {
+            return Self::connect(config.clone(), self.verifier.clone()).await;
+        }
+        let factory = self.factory.clone().ok_or(ProtocolError::NotConnected)?;
+        let host = self.host_label.clone();
+        let verifier = self.verifier.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        let make = factory.clone();
+        self.rt_handle.spawn(async move {
+            let mut proto = make();
+            let config = ConnectionConfig {
+                protocol: proto.protocol_type(),
+                host,
+                port: 0,
+                username: String::new(),
+                auth: AuthMethod::Agent,
+            };
+            let result = proto.connect(&config, verifier).await.map(|()| proto);
+            let _ = tx.send(result).await;
+        });
+        let proto = rx
+            .recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))??;
+        Ok(Self::wrap(proto, self.host_label.clone(), self.initial_dir.clone(), Some(factory)))
+    }
+
+    /// Whether the protocol still considers itself connected. A handle busy
+    /// with an operation counts as connected.
+    pub fn is_connected(&self) -> bool {
+        match self.protocol.try_lock() {
+            Ok(p) => p.is_connected(),
+            Err(_) => true,
         }
     }
 
@@ -106,8 +195,8 @@ impl ConnectionHandle {
         let path = path.to_string();
 
         self.rt_handle.spawn(async move {
-            let p = proto.lock().await;
-            let _ = tx.send(p.list_dir(&path).await).await;
+            let result = proto.lock().await.list_dir(&path).await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
@@ -121,8 +210,8 @@ impl ConnectionHandle {
         let proto = self.protocol.clone();
 
         self.rt_handle.spawn(async move {
-            let mut p = proto.lock().await;
-            let _ = tx.send(p.disconnect().await).await;
+            let result = proto.lock().await.disconnect().await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
@@ -146,10 +235,12 @@ impl ConnectionHandle {
         let local_path = local_path.to_path_buf();
 
         self.rt_handle.spawn(async move {
-            let p = proto.lock().await;
-            let _ = tx
-                .send(p.download(&remote_path, &local_path, offset, progress, &control).await)
+            let result = proto
+                .lock()
+                .await
+                .download(&remote_path, &local_path, offset, progress, &control)
                 .await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
@@ -173,10 +264,12 @@ impl ConnectionHandle {
         let local_path = local_path.to_path_buf();
 
         self.rt_handle.spawn(async move {
-            let p = proto.lock().await;
-            let _ = tx
-                .send(p.upload(&local_path, &remote_path, offset, progress, &control).await)
+            let result = proto
+                .lock()
+                .await
+                .upload(&local_path, &remote_path, offset, progress, &control)
                 .await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
@@ -191,8 +284,8 @@ impl ConnectionHandle {
         let path = path.to_string();
 
         self.rt_handle.spawn(async move {
-            let p = proto.lock().await;
-            let _ = tx.send(p.mkdir(&path).await).await;
+            let result = proto.lock().await.mkdir(&path).await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
@@ -207,8 +300,8 @@ impl ConnectionHandle {
         let path = path.to_string();
 
         self.rt_handle.spawn(async move {
-            let p = proto.lock().await;
-            let _ = tx.send(p.delete(&path).await).await;
+            let result = proto.lock().await.delete(&path).await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
@@ -223,8 +316,8 @@ impl ConnectionHandle {
         let path = path.to_string();
 
         self.rt_handle.spawn(async move {
-            let p = proto.lock().await;
-            let _ = tx.send(p.delete_dir(&path).await).await;
+            let result = proto.lock().await.delete_dir(&path).await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
@@ -258,8 +351,8 @@ impl ConnectionHandle {
         let to = to.to_string();
 
         self.rt_handle.spawn(async move {
-            let p = proto.lock().await;
-            let _ = tx.send(p.rename(&from, &to).await).await;
+            let result = proto.lock().await.rename(&from, &to).await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
@@ -274,8 +367,8 @@ impl ConnectionHandle {
         let path = path.to_string();
 
         self.rt_handle.spawn(async move {
-            let p = proto.lock().await;
-            let _ = tx.send(p.chmod(&path, mode).await).await;
+            let result = proto.lock().await.chmod(&path, mode).await;
+            let _ = tx.send(result).await;
         });
 
         rx.recv()
