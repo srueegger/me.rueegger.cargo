@@ -87,9 +87,25 @@ the core's tokio runtime. Frontends plug in two traits:
   closed) skips. An answer with "apply to queue" holds until the queue is
   drained.
 
+Transfers run over their own connection, which opens with the first
+transfer and closes after 60 s idle, so the file lists stay usable. Each
+transfer can be paused, resumed, cancelled and retried (also all at once);
+resuming continues at the partial file's size (FTP via REST/APPE, SFTP via
+offset), and cancelling deletes the partial file only if this transfer
+created it. The running transfer reports speed and remaining time
+(`core/src/transfer/queue.rs`).
+
 The GTK app reloads the destination panel after each completed or failed
 transfer. Remote listings carry a load generation so that only the newest
 of several overlapping reloads fills the list.
+
+### SFTP Host Keys
+
+`core/src/host_keys.rs` checks SFTP server keys (trust on first use).
+Cargo's own file is `dirs::data_dir()/cargo/known_hosts`; `~/.ssh/known_hosts`
+is only read. An unknown key asks the frontend for confirmation with its
+fingerprint, a changed key is a clear warning, and keys marked `@revoked`
+are refused.
 
 ### Build System
 

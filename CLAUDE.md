@@ -71,7 +71,6 @@ the ones that matter before running anything.
   russh-sftp.
 - FTPS verifies server certificates against the system store
   (`rustls-native-certs`); the test setup trusts a throwaway CA inside the VM
-- Known gap: SFTP accepts every host key (`check_server_key` is a TODO)
 
 ## Distribution
 - **Flatpak is the only distribution method for Linux**, repository

@@ -646,6 +646,20 @@
             </div>
             <div class="feature-card">
                 <div class="feature-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                </div>
+                <h3 data-i18n="featPauseTitle"></h3>
+                <p data-i18n="featPauseDesc"></p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </div>
+                <h3 data-i18n="featHostKeyTitle"></h3>
+                <p data-i18n="featHostKeyDesc"></p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
                 </div>
                 <h3 data-i18n="feat5Title"></h3>
@@ -818,7 +832,11 @@
                 feat3Title: 'Seitenverwaltung',
                 feat3Desc: 'Serververbindungen speichern und organisieren. Passwort, SSH-Schlüssel oder SSH-Agent Authentifizierung.',
                 feat4Title: 'Übertragungswarteschlange',
-                feat4Desc: 'Visuelle Fortschrittsanzeige für jede Übertragung in der Warteschlange.',
+                feat4Desc: 'Visuelle Fortschrittsanzeige für jede Übertragung in der Warteschlange, mit Geschwindigkeit und Restzeit.',
+                featPauseTitle: 'Pausieren und fortsetzen',
+                featPauseDesc: 'Übertragungen pausieren, fortsetzen, abbrechen und wiederholen. Das Fortsetzen macht dort weiter, wo die Datei aufgehört hat. Die Dateilisten bleiben während der Übertragung benutzbar.',
+                featHostKeyTitle: 'Serverschlüssel prüfen',
+                featHostKeyDesc: 'SFTP prüft den Schlüssel des Servers. Unbekannte Schlüssel bestätigst du mit Fingerabdruck, bei einem geänderten Schlüssel warnt Cargo deutlich.',
                 feat5Title: 'Konfliktbehandlung',
                 feat5Desc: 'Bei bestehenden Dateien wählen: Überschreiben, Überspringen, Umbenennen — oder auf die ganze Warteschlange anwenden.',
                 feat6Title: 'GNOME Integration',
@@ -870,7 +888,11 @@
                 feat3Title: 'Site Manager',
                 feat3Desc: 'Save and organize server connections. Password, SSH key, or SSH agent authentication.',
                 feat4Title: 'Transfer Queue',
-                feat4Desc: 'Visual progress tracking for every transfer in the queue.',
+                feat4Desc: 'Visual progress tracking for every transfer in the queue, with speed and remaining time.',
+                featPauseTitle: 'Pause and Resume',
+                featPauseDesc: 'Pause, resume, cancel and retry transfers. Resuming continues where the file stopped, and the file lists stay usable while files transfer.',
+                featHostKeyTitle: 'Server Key Verification',
+                featHostKeyDesc: 'SFTP checks the server key. Unknown keys are confirmed with their fingerprint, and a changed key triggers a clear warning.',
                 feat5Title: 'Conflict Handling',
                 feat5Desc: 'When files already exist, choose to overwrite, skip, or rename — or apply a rule to the entire queue.',
                 feat6Title: 'GNOME Integration',

@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-app"
-version = "51.0.0"
+version = "51.1.0"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-core"
-version = "51.0.0"
+version = "51.1.0"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-ffi"
-version = "51.0.0"
+version = "51.1.0"
 dependencies = [
  "async-trait",
  "cargo-core",

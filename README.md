@@ -31,7 +31,10 @@ The website shows every screenshot with a light/dark slider:
 - **SFTP support** — Secure file transfer over SSH with key, password, or agent authentication
 - **Site Manager** — Save and organize your server connections
 - **Quick Connect Sidebar** — One-click access to saved connections with protocol indicators
-- **Transfer Queue** — Visual progress for every queued transfer
+- **Transfer Queue** — Visual progress for every queued transfer, with speed and remaining time
+- **Pause and Resume** — Pause, resume, cancel and retry transfers; resuming continues where the file stopped
+- **Works While Transferring** — Transfers run over their own connection, so the file lists stay usable
+- **SFTP Server Key Verification** — Trust on first use, with a clear warning when a server's key changes
 - **Synchronized Navigation** — Optionally keep both panels in sync when changing directories
 - **GNOME Integration** — Follows GNOME Human Interface Guidelines with native libadwaita look
 
