@@ -12,12 +12,41 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cargo_core::connection::{runtime, ConnectionHandle};
-use cargo_core::host_keys::AcceptAll;
+use cargo_core::host_keys::{HostKey, HostKeyStatus, HostKeyVerifier};
 use cargo_core::protocol::TransferControl;
 use cargo_core::sites::SiteProfile;
 use cargo_core::transfer::Selection;
 
 use crate::{FfiDirection, FfiEntry, FfiError, FfiSelection, FfiSite, FfiTransferRequest};
+
+/// Asks the user whether to trust a server key, like [`HostKeyVerifier`].
+///
+/// Called only for a key that is not stored yet (`changed == false`) or that
+/// differs from the stored one (`changed == true`). `true` trusts the key and
+/// stores it. A revoked key is refused by the core without asking.
+#[uniffi::export(with_foreign)]
+#[async_trait::async_trait]
+pub trait FfiHostKeyVerifier: Send + Sync {
+    async fn verify(&self, host: String, port: u16, key_type: String, fingerprint: String, changed: bool) -> bool;
+}
+
+pub(crate) struct HostKeyBridge(pub(crate) Arc<dyn FfiHostKeyVerifier>);
+
+#[async_trait::async_trait]
+impl HostKeyVerifier for HostKeyBridge {
+    async fn verify(&self, host: &str, port: u16, key: &HostKey, status: HostKeyStatus) -> bool {
+        let changed = match status {
+            HostKeyStatus::Unknown => false,
+            HostKeyStatus::Changed => true,
+            // The core already trusts a known key and refuses a revoked one
+            // without asking; never trust either here.
+            HostKeyStatus::Known | HostKeyStatus::Revoked => return status == HostKeyStatus::Known,
+        };
+        self.0
+            .verify(host.to_string(), port, key.key_type.clone(), key.fingerprint.clone(), changed)
+            .await
+    }
+}
 
 /// Remote file operations on a [`ConnectionHandle`].
 #[derive(uniffi::Object)]
@@ -39,12 +68,16 @@ impl FfiConnection {
 #[uniffi::export]
 impl FfiConnection {
     /// Connect to `site`. `secret` is the password, or the key passphrase
-    /// for key-file sites.
+    /// for key-file sites. `verifier` decides about unknown and changed
+    /// server keys; also for the queue's later connections.
     #[uniffi::constructor]
-    pub async fn connect(site: FfiSite, secret: Option<String>) -> Result<Arc<Self>, FfiError> {
+    pub async fn connect(
+        site: FfiSite,
+        secret: Option<String>,
+        verifier: Arc<dyn FfiHostKeyVerifier>,
+    ) -> Result<Arc<Self>, FfiError> {
         let config = SiteProfile::from(site).to_connection_config(secret);
-        // Every server key is accepted until the host key dialog exists.
-        let handle = ConnectionHandle::connect(config, Arc::new(AcceptAll)).await?;
+        let handle = ConnectionHandle::connect(config, Arc::new(HostKeyBridge(verifier))).await?;
         Ok(Arc::new(Self { handle: Arc::new(handle) }))
     }
 
