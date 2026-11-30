@@ -12,14 +12,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex as TokioMutex;
 
-use crate::host_keys::{AcceptAll, HostKeyVerifier};
+use crate::host_keys::HostKeyVerifier;
 use crate::protocol::{
-    self, AuthMethod, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry,
-    TransferControl,
+    self, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry, TransferControl,
 };
 
 /// Builds another protocol instance for `ConnectionHandle::open_sibling`
 /// when a handle has no `ConnectionConfig` (in-memory servers in tests).
+/// Test support only: factory protocols connect without a host key check.
+#[cfg(any(test, feature = "test-support"))]
 pub type ProtocolFactory = Arc<dyn Fn() -> Box<dyn Protocol> + Send + Sync>;
 
 /// Global tokio runtime shared across all connections and transfer queues.
@@ -43,13 +44,15 @@ pub struct ConnectionHandle {
     rt_handle: tokio::runtime::Handle,
     host_label: String,
     current_dir: Mutex<String>,
-    /// Where the connection started, for siblings.
+    /// Where the connection started, for factory siblings. A sibling from
+    /// a config asks the server, which reports the same folder.
+    #[cfg(any(test, feature = "test-support"))]
     initial_dir: String,
-    /// What `open_sibling` connects with. The config holds the password or
-    /// passphrase; it lives only in memory.
-    config: Option<ConnectionConfig>,
+    /// What `open_sibling` connects with: the config, which holds the
+    /// password or passphrase (only in memory), and the host key verifier.
+    sibling: Option<(ConnectionConfig, Arc<dyn HostKeyVerifier>)>,
+    #[cfg(any(test, feature = "test-support"))]
     factory: Option<ProtocolFactory>,
-    verifier: Arc<dyn HostKeyVerifier>,
 }
 
 impl ConnectionHandle {
@@ -101,10 +104,11 @@ impl ConnectionHandle {
             rt_handle: handle,
             host_label,
             current_dir: Mutex::new(initial_dir.clone()),
+            #[cfg(any(test, feature = "test-support"))]
             initial_dir,
-            config: Some(config),
+            sibling: Some((config, verifier)),
+            #[cfg(any(test, feature = "test-support"))]
             factory: None,
-            verifier,
         })
     }
 
@@ -112,52 +116,36 @@ impl ConnectionHandle {
     /// in tests or a connection a frontend established itself. Such a handle
     /// cannot open siblings (`open_sibling` fails with `NotConnected`).
     pub fn from_protocol(protocol: Box<dyn Protocol>, host_label: String, initial_dir: String) -> Self {
-        Self::wrap(protocol, host_label, initial_dir, None)
+        Self {
+            protocol: Arc::new(TokioMutex::new(protocol)),
+            rt_handle: runtime().handle().clone(),
+            host_label,
+            current_dir: Mutex::new(initial_dir.clone()),
+            #[cfg(any(test, feature = "test-support"))]
+            initial_dir,
+            sibling: None,
+            #[cfg(any(test, feature = "test-support"))]
+            factory: None,
+        }
     }
 
-    /// Like `from_protocol`, with `factory` for `open_sibling`. The
-    /// factory's protocols are connected with a placeholder config and a
-    /// verifier that accepts every key, so they must not need either (an
-    /// in-memory server does not).
+    /// Like `from_protocol`, with `factory` for `open_sibling`. Test support
+    /// only: the factory's protocols are connected with a placeholder config
+    /// and a verifier that accepts every key, which suits an in-memory
+    /// server and nothing else.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn from_protocol_with_factory(
         protocol: Box<dyn Protocol>,
         host_label: String,
         initial_dir: String,
         factory: ProtocolFactory,
     ) -> Self {
-        Self::wrap(protocol, host_label, initial_dir, Some(factory))
+        Self { factory: Some(factory), ..Self::from_protocol(protocol, host_label, initial_dir) }
     }
 
-    fn wrap(
-        protocol: Box<dyn Protocol>,
-        host_label: String,
-        initial_dir: String,
-        factory: Option<ProtocolFactory>,
-    ) -> Self {
-        Self {
-            protocol: Arc::new(TokioMutex::new(protocol)),
-            rt_handle: runtime().handle().clone(),
-            host_label,
-            current_dir: Mutex::new(initial_dir.clone()),
-            initial_dir,
-            config: None,
-            factory,
-            verifier: Arc::new(AcceptAll),
-        }
-    }
-
-    /// Open a second connection to the same server: same config (or
-    /// factory), same host key verifier, starting in the same folder as
-    /// this one. The verifier is asked only about a key that is not stored
-    /// yet, so a key this connection just confirmed is not asked about
-    /// again.
-    pub async fn open_sibling(&self) -> Result<ConnectionHandle, ProtocolError> {
-        if let Some(config) = &self.config {
-            return Self::connect(config.clone(), self.verifier.clone()).await;
-        }
-        let factory = self.factory.clone().ok_or(ProtocolError::NotConnected)?;
+    #[cfg(any(test, feature = "test-support"))]
+    async fn open_from_factory(&self, factory: ProtocolFactory) -> Result<ConnectionHandle, ProtocolError> {
         let host = self.host_label.clone();
-        let verifier = self.verifier.clone();
         let (tx, rx) = async_channel::bounded(1);
         let make = factory.clone();
         self.rt_handle.spawn(async move {
@@ -167,8 +155,9 @@ impl ConnectionHandle {
                 host,
                 port: 0,
                 username: String::new(),
-                auth: AuthMethod::Agent,
+                auth: protocol::AuthMethod::Agent,
             };
+            let verifier = Arc::new(crate::host_keys::AcceptAll);
             let result = proto.connect(&config, verifier).await.map(|()| proto);
             let _ = tx.send(result).await;
         });
@@ -176,7 +165,39 @@ impl ConnectionHandle {
             .recv()
             .await
             .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))??;
-        Ok(Self::wrap(proto, self.host_label.clone(), self.initial_dir.clone(), Some(factory)))
+        Ok(Self::from_protocol_with_factory(proto, self.host_label.clone(), self.initial_dir.clone(), factory))
+    }
+
+    /// Open a second connection to the same server: same config, same host
+    /// key verifier (in tests: the factory). The server's start folder is
+    /// the same as this connection's. The verifier is asked only about a
+    /// key that is not stored yet, so a key this connection just confirmed
+    /// is not asked about again. A handle from `from_protocol` has neither
+    /// and fails with `NotConnected`.
+    pub async fn open_sibling(&self) -> Result<ConnectionHandle, ProtocolError> {
+        if let Some((config, verifier)) = &self.sibling {
+            return Self::connect(config.clone(), verifier.clone()).await;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(factory) = &self.factory {
+            return self.open_from_factory(factory.clone()).await;
+        }
+        Err(ProtocolError::NotConnected)
+    }
+
+    /// One cheap round trip to the server (it asks for the working
+    /// folder), to tell a connection that silently died from a live one.
+    pub async fn check_alive(&self) -> Result<(), ProtocolError> {
+        let (tx, rx) = async_channel::bounded(1);
+        let proto = self.protocol.clone();
+        self.rt_handle.spawn(async move {
+            let result = proto.lock().await.get_current_dir().await;
+            let _ = tx.send(result).await;
+        });
+        rx.recv()
+            .await
+            .map_err(|_| ProtocolError::ConnectionFailed("Channel closed".into()))?
+            .map(|_| ())
     }
 
     /// Whether the protocol still considers itself connected. A handle busy

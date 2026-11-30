@@ -37,6 +37,11 @@ struct State {
     listing_fails: bool,
     chunk_delay: Option<Duration>,
     connects: usize,
+    /// Handles get ascending ids; those below `dropped_below` lost their
+    /// connection without knowing it (`drop_connections`).
+    next_id: u64,
+    dropped_below: u64,
+    drop_error: Option<fn(String) -> ProtocolError>,
 }
 
 /// In-memory server. Clones share the same state, so a test can keep one
@@ -46,6 +51,7 @@ struct State {
 pub struct MemoryProtocol {
     state: Arc<Mutex<State>>,
     connected: bool,
+    id: u64,
 }
 
 fn parent(path: &str) -> &str {
@@ -67,7 +73,8 @@ impl MemoryProtocol {
     pub fn new() -> Self {
         let mut state = State::default();
         state.nodes.insert("/".into(), Node::Dir);
-        Self { state: Arc::new(Mutex::new(state)), connected: true }
+        state.next_id = 1;
+        Self { state: Arc::new(Mutex::new(state)), connected: true, id: 0 }
     }
 
     pub fn with_dir(self, path: &str) -> Self {
@@ -85,7 +92,23 @@ impl MemoryProtocol {
 
     /// Another connection to the same server.
     pub fn handle(&self) -> MemoryProtocol {
-        Self { state: self.state.clone(), connected: true }
+        let id = Self::new_id(&mut self.state.lock().unwrap());
+        Self { state: self.state.clone(), connected: true, id }
+    }
+
+    fn new_id(state: &mut State) -> u64 {
+        state.next_id += 1;
+        state.next_id - 1
+    }
+
+    /// Every connection open so far dies on the server side, while the
+    /// handles keep reporting `is_connected()`. Their operations then fail
+    /// with `error`, the way a protocol reports a broken connection (FTP and
+    /// SFTP mostly as `TransferFailed`). Connections opened later work.
+    pub fn drop_connections(&self, error: fn(String) -> ProtocolError) {
+        let mut state = self.state.lock().unwrap();
+        state.dropped_below = state.next_id;
+        state.drop_error = Some(error);
     }
 
     /// A handle that went through `connect`, like a frontend's browse
@@ -180,6 +203,11 @@ impl MemoryProtocol {
             return Err(ProtocolError::NotConnected);
         }
         let state = self.state.lock().unwrap();
+        if self.id < state.dropped_below {
+            if let Some(error) = state.drop_error {
+                return Err(error("connection reset by peer".into()));
+            }
+        }
         if state.offline {
             return Err(ProtocolError::ConnectionFailed("server offline".into()));
         }
@@ -192,6 +220,7 @@ impl Protocol for MemoryProtocol {
     async fn connect(&mut self, _config: &ConnectionConfig, _verifier: Arc<dyn HostKeyVerifier>) -> Result<()> {
         self.count_connect()?;
         self.connected = true;
+        self.id = Self::new_id(&mut self.state.lock().unwrap());
         Ok(())
     }
 

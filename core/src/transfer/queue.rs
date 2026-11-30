@@ -23,7 +23,7 @@
 //! ended without a new one starting.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -96,6 +96,9 @@ pub struct TransferQueue {
     conn: Arc<ConnectionHandle>,
     /// The queue's own connection, opened from `conn` on demand.
     transfer_conn: tokio::sync::Mutex<Option<Arc<ConnectionHandle>>>,
+    /// A transfer over the current transfer connection failed for a reason
+    /// that may be a dead connection: check it before the next use.
+    transfer_suspect: AtomicBool,
     observer: Arc<dyn TransferObserver>,
     resolver: Arc<dyn ConflictResolver>,
     state: Mutex<State>,
@@ -113,6 +116,7 @@ impl TransferQueue {
         Arc::new(Self {
             conn,
             transfer_conn: tokio::sync::Mutex::new(None),
+            transfer_suspect: AtomicBool::new(false),
             observer,
             resolver,
             state: Mutex::new(State::default()),
@@ -239,12 +243,13 @@ impl TransferQueue {
     }
 
     /// The queue's own connection: opened on first use and replaced when
-    /// the protocol reports it lost. There is no fallback to the browse
+    /// it is lost (see `note_failure`). There is no fallback to the browse
     /// connection: an error here fails the transfer.
     async fn transfer_connection(&self) -> Result<Arc<ConnectionHandle>, ProtocolError> {
         let mut slot = self.transfer_conn.lock().await;
         if let Some(conn) = slot.as_ref() {
-            if conn.is_connected() {
+            let suspect = self.transfer_suspect.swap(false, Ordering::SeqCst);
+            if conn.is_connected() && (!suspect || conn.check_alive().await.is_ok()) {
                 return Ok(conn.clone());
             }
         }
@@ -252,8 +257,35 @@ impl TransferQueue {
         // left to close cleanly.
         *slot = None;
         let conn = Arc::new(self.conn.open_sibling().await?);
+        self.transfer_suspect.store(false, Ordering::SeqCst);
         *slot = Some(conn.clone());
         Ok(conn)
+    }
+
+    /// React to an operation on the transfer connection `conn` that failed.
+    ///
+    /// The protocols notice a connection the server or the network dropped
+    /// only when they use it, and `is_connected` does not show it. So:
+    /// - errors that always mean the connection is gone (`ConnectionFailed`,
+    ///   `NotConnected`, `Timeout`, `Io`) discard it at once. `Io` may also
+    ///   be a local file error; then a working connection is reopened,
+    ///   which costs a login but never a stuck queue.
+    /// - an interruption (pause, cancel) leaves it alone; a failed cleanup
+    ///   already shows in `is_connected`.
+    /// - anything else (e.g. `TransferFailed`, which FTP and SFTP also use
+    ///   for a broken connection) marks it suspect: the next transfer checks
+    ///   it with one round trip before using it again.
+    async fn note_failure(&self, conn: &Arc<ConnectionHandle>, error: &ProtocolError) {
+        match error {
+            ProtocolError::Interrupted(_) => {}
+            e if is_connection_error(e) => {
+                let mut slot = self.transfer_conn.lock().await;
+                if slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, conn)) {
+                    *slot = None;
+                }
+            }
+            _ => self.transfer_suspect.store(true, Ordering::SeqCst),
+        }
     }
 
     /// Close the transfer connection unless a new round has started.
@@ -277,7 +309,14 @@ impl TransferQueue {
         let mut remote_path = request.remote_path.clone();
         let conn = self.transfer_connection().await?;
 
-        if let Some((dest_size, dest_modified)) = self.existing_destination(&conn, request).await {
+        let existing = match self.existing_destination(&conn, request).await {
+            Ok(existing) => existing,
+            Err(e) => {
+                self.note_failure(&conn, &e).await;
+                return Err(e);
+            }
+        };
+        if let Some((dest_size, dest_modified)) = existing {
             let remembered = self.state.lock().unwrap().policy;
             let action = match remembered {
                 Some(action) => action,
@@ -320,35 +359,40 @@ impl TransferQueue {
         };
         // All progress events arrive before the final status.
         let _ = forward.await;
+        if let Err(e) = &result {
+            self.note_failure(&conn, e).await;
+        }
         result.map(|()| true)
     }
 
-    /// Size and date of the destination if it already exists.
     /// Size and modification time of the destination if it exists. A
     /// destination whose folder cannot be listed counts as existing with
     /// unknown metadata, so the conflict question protects it instead of an
-    /// upload overwriting it unasked. Without a connection the upload fails
-    /// on its own, so there is nothing to ask about.
+    /// upload overwriting it unasked. If the listing failed because the
+    /// connection is gone (also checked with one round trip), the transfer
+    /// fails with that error instead: there is nothing to ask about.
     async fn existing_destination(
         &self,
         conn: &ConnectionHandle,
         request: &TransferRequest,
-    ) -> Option<(Option<u64>, Option<i64>)> {
+    ) -> Result<Option<(Option<u64>, Option<i64>)>, ProtocolError> {
         match request.direction {
             Direction::Upload => match conn.list_dir(remote_parent(&request.remote_path)).await {
-                Ok(entries) => {
-                    remote_file_exists(&entries, &request.filename).map(|e| (Some(e.size), e.modified))
-                }
-                Err(ProtocolError::ConnectionFailed(_) | ProtocolError::NotConnected) => None,
-                Err(_) => Some((None, None)),
+                Ok(entries) => Ok(remote_file_exists(&entries, &request.filename)
+                    .map(|e| (Some(e.size), e.modified))),
+                Err(e) if is_connection_error(&e) => Err(e),
+                Err(e) => match conn.check_alive().await {
+                    Ok(()) => Ok(Some((None, None))),
+                    Err(dead) if is_connection_error(&dead) => Err(dead),
+                    // The listing's own message says more than the check's.
+                    Err(_) => Err(ProtocolError::ConnectionFailed(e.to_string())),
+                },
             },
-            Direction::Download => {
-                if request.local_path.is_file() {
-                    local_file_info(&request.local_path).map(|(size, modified)| (Some(size), modified))
-                } else {
-                    None
-                }
-            }
+            Direction::Download => Ok(if request.local_path.is_file() {
+                local_file_info(&request.local_path).map(|(size, modified)| (Some(size), modified))
+            } else {
+                None
+            }),
         }
     }
 
@@ -363,6 +407,17 @@ impl TransferQueue {
             },
         }
     }
+}
+
+/// Errors after which a connection is certainly unusable.
+fn is_connection_error(error: &ProtocolError) -> bool {
+    matches!(
+        error,
+        ProtocolError::ConnectionFailed(_)
+            | ProtocolError::NotConnected
+            | ProtocolError::Timeout(_)
+            | ProtocolError::Io(_)
+    )
 }
 
 /// The idle timer started at the end of a round. Holds the queue weakly: a
@@ -831,5 +886,62 @@ mod tests {
         assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1);
         assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Completed));
         assert_eq!(f.server.file("/srv/a.txt").as_deref(), Some(&b"new"[..]));
+    }
+    /// A transfer fails because the server dropped the transfer connection
+    /// (reported as `error`); the retry must open a new one and complete.
+    /// An upload hits the drop in the conflict check's listing, a download
+    /// (no remote listing without a conflict) in the transfer itself.
+    fn retry_after_dropped_connection(error: fn(String) -> ProtocolError, direction: Direction) {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/d.txt", b"d", 1), vec![], None);
+        let request = |f: &Fixture| match direction {
+            Direction::Upload => f.upload("b.txt", b"2"),
+            Direction::Download => TransferRequest { filename: "d.txt".into(), local_path: f.local.join("d.txt"), remote_path: "/srv/d.txt".into(), direction },
+        };
+        f.queue.enqueue(vec![f.upload("a.txt", b"1")]);
+        f.wait_drained();
+        assert_eq!(f.server.connect_count(), 2);
+        f.server.drop_connections(error);
+        assert!(f.transfer_conn().unwrap().is_connected(), "the drop goes unnoticed");
+
+        let failed = f.queue.enqueue(vec![request(&f)]);
+        f.wait_drained();
+        let (status, message) = f.observer.final_status(failed[0]).unwrap();
+        assert_eq!(status, Status::Failed);
+        assert!(message.unwrap_or_default().contains("connection reset"));
+
+        // A failed download may leave a partial file: overwrite it.
+        let _ = std::fs::remove_file(f.local.join("d.txt"));
+        let retried = f.queue.enqueue(vec![request(&f)]);
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(retried[0]), Some((Status::Completed, None)));
+        match direction {
+            Direction::Upload => assert_eq!(f.server.file("/srv/b.txt").as_deref(), Some(&b"2"[..])),
+            Direction::Download => assert_eq!(std::fs::read(f.local.join("d.txt")).unwrap(), b"d"),
+        }
+        assert_eq!(f.server.connect_count(), 3);
+    }
+
+    #[test]
+    fn dropped_transfer_connection_is_reopened() {
+        retry_after_dropped_connection(ProtocolError::ConnectionFailed, Direction::Upload);
+        retry_after_dropped_connection(ProtocolError::ConnectionFailed, Direction::Download);
+    }
+
+    #[test]
+    fn transfer_failure_checks_the_connection_before_reuse() {
+        // FTP and SFTP report most broken connections as TransferFailed.
+        retry_after_dropped_connection(ProtocolError::TransferFailed, Direction::Upload);
+        retry_after_dropped_connection(ProtocolError::TransferFailed, Direction::Download);
+    }
+
+    #[test]
+    fn failed_transfer_keeps_a_live_connection() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        let missing = TransferRequest { filename: "x.txt".into(), local_path: f.local.join("x.txt"), remote_path: "/srv/x.txt".into(), direction: Direction::Download };
+        let ids = f.queue.enqueue(vec![missing, f.upload("a.txt", b"1")]);
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Failed));
+        assert_eq!(f.observer.final_status(ids[1]).map(|s| s.0), Some(Status::Completed));
+        assert_eq!(f.server.connect_count(), 2, "the check found the connection alive");
     }
 }
