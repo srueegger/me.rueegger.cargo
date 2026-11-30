@@ -614,3 +614,26 @@ fn sftp_rejected_key_fails() {
     assert!(!known_hosts.exists(), "a rejected key must not be stored");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn sftp_revoked_key_fails_without_asking() {
+    let dir = scratch_dir("hostkey-revoked");
+    let learned = dir.join("learned");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(sftp_connect(&learned, CountingVerifier::new(true))).expect("learn the server key");
+    let stored = std::fs::read_to_string(&learned).unwrap();
+    let (_, server_key) = stored.trim().split_once(' ').expect("host and key");
+
+    // Revoked for every host, even though a plain entry trusts it as well.
+    let known_hosts = dir.join("known_hosts");
+    let text = format!("@revoked * {server_key}\n{}\n", stored.trim());
+    std::fs::write(&known_hosts, &text).unwrap();
+
+    let verifier = CountingVerifier::new(true);
+    let result = rt.block_on(sftp_connect(&known_hosts, verifier.clone()));
+    assert!(matches!(result, Err(ProtocolError::HostKeyRevoked)), "{result:?}");
+    assert!(verifier.asked().is_empty(), "{:?}", verifier.asked());
+    assert_eq!(std::fs::read_to_string(&known_hosts).unwrap(), text);
+    let _ = std::fs::remove_dir_all(&dir);
+}

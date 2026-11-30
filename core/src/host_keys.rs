@@ -12,8 +12,9 @@
 //! `~/.ssh/known_hosts`, which it never writes. The reader is lenient: a line
 //! that cannot be parsed is logged and skipped instead of failing the whole
 //! check. Hashed entries (`|1|salt|hash`) are matched like OpenSSH does;
-//! Cargo itself writes plain entries. Marker lines (`@cert-authority`,
-//! `@revoked`) are not evaluated.
+//! Cargo itself writes plain entries. A key in an `@revoked` line is refused
+//! for the hosts it names, like OpenSSH does; `@cert-authority` lines are not
+//! evaluated.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,9 @@ pub enum HostKeyStatus {
     /// Keys are stored for this host, but none of them is this key, whatever
     /// its type.
     Changed,
+    /// An `@revoked` line matches this host and key. The key is refused
+    /// without asking and never stored.
+    Revoked,
 }
 
 /// A server key as shown to the user.
@@ -77,14 +81,26 @@ impl KnownHosts {
     /// Compares `key` with the stored keys of `host` on `port`.
     pub fn check(&self, host: &str, port: u16, key: &ssh_key::PublicKey) -> HostKeyStatus {
         let name = host_name(host, port);
-        match status_in(&self.own, &name, key.key_data()) {
+        let own = read_entries(&self.own);
+        let extra: Vec<Vec<Entry>> = self.extra.iter().map(|path| read_entries(path)).collect();
+
+        // A revocation in any file wins over every plain entry.
+        let revoked = std::iter::once(&own)
+            .chain(&extra)
+            .flatten()
+            .any(|e| e.revoked && &e.key == key.key_data() && e.hosts.matches(&name));
+        if revoked {
+            return HostKeyStatus::Revoked;
+        }
+
+        match status_in(&own, &name, key.key_data()) {
             Some(true) => return HostKeyStatus::Known,
             Some(false) => return HostKeyStatus::Changed,
             None => {}
         }
         let mut host_seen = false;
-        for path in &self.extra {
-            match status_in(path, &name, key.key_data()) {
+        for entries in &extra {
+            match status_in(entries, &name, key.key_data()) {
                 Some(true) => return HostKeyStatus::Known,
                 Some(false) => host_seen = true,
                 None => {}
@@ -97,8 +113,10 @@ impl KnownHosts {
         }
     }
 
-    /// Appends `key` for `host` on `port` to Cargo's file.
+    /// Appends `key` for `host` on `port` to Cargo's file. A revoked key is
+    /// refused.
     pub fn learn(&self, host: &str, port: u16, key: &ssh_key::PublicKey) -> std::io::Result<()> {
+        self.refuse_revoked(host, port, key)?;
         let line = entry_line(host, port, key)?;
         if let Some(parent) = self.own.parent() {
             std::fs::create_dir_all(parent)?;
@@ -116,6 +134,7 @@ impl KnownHosts {
     /// they are. The extra files are not touched; Cargo's entry wins over
     /// theirs.
     pub fn replace(&self, host: &str, port: u16, key: &ssh_key::PublicKey) -> std::io::Result<()> {
+        self.refuse_revoked(host, port, key)?;
         let line = entry_line(host, port, key)?;
         let name = host_name(host, port);
         if let Some(parent) = self.own.parent() {
@@ -127,9 +146,10 @@ impl KnownHosts {
             if raw.is_empty() {
                 continue;
             }
+            // Revocations stay, whatever host they name.
             let matches = matches!(
                 parse_line(&String::from_utf8_lossy(raw)),
-                Ok(Some(entry)) if entry.hosts.matches(&name)
+                Ok(Some(entry)) if !entry.revoked && entry.hosts.matches(&name)
             );
             if !matches {
                 out.extend_from_slice(raw);
@@ -145,6 +165,16 @@ impl KnownHosts {
         let tmp = PathBuf::from(tmp);
         std::fs::write(&tmp, &out)?;
         std::fs::rename(&tmp, &self.own)
+    }
+
+    fn refuse_revoked(&self, host: &str, port: u16, key: &ssh_key::PublicKey) -> std::io::Result<()> {
+        if self.check(host, port, key) == HostKeyStatus::Revoked {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the server key is revoked",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -183,11 +213,12 @@ fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
-/// `Some(true)` if `path` stores `key` for `name`, `Some(false)` if it
-/// stores only other keys for it, `None` if it does not know the host.
-fn status_in(path: &Path, name: &str, key: &KeyData) -> Option<bool> {
+/// `Some(true)` if `entries` store `key` for `name`, `Some(false)` if they
+/// store only other keys for it, `None` if they do not know the host.
+/// Revocations do not count as stored keys.
+fn status_in(entries: &[Entry], name: &str, key: &KeyData) -> Option<bool> {
     let mut host_seen = false;
-    for entry in read_entries(path) {
+    for entry in entries.iter().filter(|e| !e.revoked) {
         if entry.hosts.matches(name) {
             if &entry.key == key {
                 return Some(true);
@@ -220,6 +251,8 @@ fn read_entries(path: &Path) -> Vec<Entry> {
 struct Entry {
     hosts: Hosts,
     key: KeyData,
+    /// From an `@revoked` line: this key must be refused for these hosts.
+    revoked: bool,
 }
 
 enum Hosts {
@@ -253,17 +286,26 @@ impl Hosts {
     }
 }
 
-/// Parses one line. `Ok(None)` for blank lines, comments and marker lines.
+/// Parses one line. `Ok(None)` for blank lines, comments and
+/// `@cert-authority` lines.
 fn parse_line(line: &str) -> Result<Option<Entry>, String> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return Ok(None);
     }
     let mut fields = line.split_whitespace();
-    let hosts = fields.next().unwrap_or_default();
+    let mut hosts = fields.next().unwrap_or_default();
+    let mut revoked = false;
     if hosts.starts_with('@') {
-        log::debug!("Ignoring known_hosts marker line {hosts}");
-        return Ok(None);
+        match hosts {
+            "@revoked" => revoked = true,
+            "@cert-authority" => {
+                log::debug!("Ignoring known_hosts @cert-authority line");
+                return Ok(None);
+            }
+            other => return Err(format!("unknown marker {other}")),
+        }
+        hosts = fields.next().ok_or("missing hosts")?;
     }
     let (Some(key_type), Some(key_base64)) = (fields.next(), fields.next()) else {
         return Err("missing key".into());
@@ -277,7 +319,7 @@ fn parse_line(line: &str) -> Result<Option<Entry>, String> {
     } else {
         Hosts::Patterns(hosts.split(',').map(str::to_ascii_lowercase).collect())
     };
-    Ok(Some(Entry { hosts, key: key.key_data().clone() }))
+    Ok(Some(Entry { hosts, key: key.key_data().clone(), revoked }))
 }
 
 /// Glob match with `*` (any run) and `?` (one character), as in OpenSSH host
@@ -490,6 +532,54 @@ mod tests {
         assert_eq!(hosts.check("example.com", 22, &key(KEY_B)), HostKeyStatus::Known);
         assert_eq!(hosts.check("example.com", 22, &key(KEY_A)), HostKeyStatus::Changed);
         assert_eq!(hosts.check("ssh-only.org", 22, &key(KEY_A)), HostKeyStatus::Known);
+    }
+
+    #[test]
+    fn revoked_key_is_revoked() {
+        let s = Scratch::new();
+        let extra = s.0.join("ssh_known_hosts");
+        std::fs::write(&extra, format!("@revoked example.com {}\n", entry(KEY_A))).unwrap();
+        s.write_own(&format!("example.com {}\n", entry(KEY_A)));
+        let hosts = KnownHosts::with_paths(s.own(), vec![extra]);
+        // A revocation anywhere wins over a plain entry for the same key.
+        assert_eq!(hosts.check("example.com", 22, &key(KEY_A)), HostKeyStatus::Revoked);
+        assert_eq!(hosts.check("example.com", 22, &key(KEY_B)), HostKeyStatus::Changed);
+        assert_eq!(hosts.check("other.org", 22, &key(KEY_A)), HostKeyStatus::Unknown);
+
+        // A revocation alone does not make the host known.
+        s.write_own(&format!("@revoked example.com {}\n", entry(KEY_A)));
+        let hosts = s.hosts();
+        assert_eq!(hosts.check("example.com", 22, &key(KEY_A)), HostKeyStatus::Revoked);
+        assert_eq!(hosts.check("example.com", 22, &key(KEY_B)), HostKeyStatus::Unknown);
+    }
+
+    #[test]
+    fn revoked_key_via_wildcard_pattern() {
+        let s = Scratch::new();
+        s.write_own(&format!("@revoked * {}\n", entry(KEY_A)));
+        let hosts = s.hosts();
+        assert_eq!(hosts.check("example.com", 22, &key(KEY_A)), HostKeyStatus::Revoked);
+        assert_eq!(hosts.check("10.0.0.1", 2222, &key(KEY_A)), HostKeyStatus::Revoked);
+        assert_eq!(hosts.check("example.com", 22, &key(KEY_C)), HostKeyStatus::Unknown);
+    }
+
+    #[test]
+    fn revoked_key_is_never_learned() {
+        let s = Scratch::new();
+        let revoked = format!("@revoked * {}\nexample.com {}\n", entry(KEY_A), entry(KEY_C));
+        s.write_own(&revoked);
+        let hosts = s.hosts();
+        assert!(hosts.learn("example.com", 22, &key(KEY_A)).is_err());
+        assert!(hosts.replace("example.com", 22, &key(KEY_A)).is_err());
+        assert_eq!(s.read_own(), revoked);
+
+        // Trusting another key keeps the revocation.
+        hosts.replace("example.com", 22, &key(KEY_B)).unwrap();
+        assert_eq!(
+            s.read_own(),
+            format!("@revoked * {}\nexample.com {}\n", entry(KEY_A), entry(KEY_B))
+        );
+        assert_eq!(hosts.check("example.com", 22, &key(KEY_A)), HostKeyStatus::Revoked);
     }
 
     #[test]

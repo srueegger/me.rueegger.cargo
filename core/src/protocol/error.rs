@@ -41,6 +41,11 @@ pub enum ProtocolError {
     #[error("Server key not confirmed")]
     HostKeyRejected,
 
+    /// The SFTP server key is marked `@revoked` in a `known_hosts` file. It
+    /// is refused without asking.
+    #[error("Server key revoked")]
+    HostKeyRevoked,
+
     #[error("Timeout: {0}")]
     Timeout(String),
 

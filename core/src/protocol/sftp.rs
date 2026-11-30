@@ -9,7 +9,6 @@
 use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use russh::keys::*;
@@ -49,9 +48,9 @@ struct SshHandler {
     port: u16,
     known_hosts: KnownHosts,
     verifier: Arc<dyn HostKeyVerifier>,
-    /// Set when the verifier said no, so `connect` can tell this apart from
-    /// other handshake failures.
-    rejected: Arc<AtomicBool>,
+    /// Why the key was refused (rejected by the verifier, or revoked), so
+    /// `connect` can tell this apart from other handshake failures.
+    refused: Arc<std::sync::Mutex<Option<ProtocolError>>>,
 }
 
 impl russh::client::Handler for SshHandler {
@@ -68,13 +67,19 @@ impl russh::client::Handler for SshHandler {
             PublicKeyOrCertificate::Certificate(cert) => PublicKey::from(cert.public_key().clone()),
         };
         let status = self.known_hosts.check(&self.host, self.port, &key);
-        if status == HostKeyStatus::Known {
-            return Ok(true);
+        match status {
+            HostKeyStatus::Known => return Ok(true),
+            HostKeyStatus::Revoked => {
+                log::warn!("The server key of {} is revoked", self.host);
+                *self.refused.lock().unwrap() = Some(ProtocolError::HostKeyRevoked);
+                return Ok(false);
+            }
+            HostKeyStatus::Unknown | HostKeyStatus::Changed => {}
         }
 
         let shown = host_keys::fingerprint(&key);
         if !self.verifier.verify(&self.host, self.port, &shown, status.clone()).await {
-            self.rejected.store(true, Ordering::SeqCst);
+            *self.refused.lock().unwrap() = Some(ProtocolError::HostKeyRejected);
             return Ok(false);
         }
         let stored = if status == HostKeyStatus::Changed {
@@ -123,23 +128,23 @@ impl SftpProtocol {
 impl Protocol for SftpProtocol {
     async fn connect(&mut self, config: &ConnectionConfig, verifier: Arc<dyn HostKeyVerifier>) -> Result<()> {
         let ssh_config = Arc::new(russh::client::Config::default());
-        let rejected = Arc::new(AtomicBool::new(false));
+        let refused = Arc::new(std::sync::Mutex::new(None));
         let handler = SshHandler {
             host: config.host.clone(),
             port: config.port,
             known_hosts: self.known_hosts.clone(),
             verifier,
-            rejected: rejected.clone(),
+            refused: refused.clone(),
         };
 
         let mut session = russh::client::connect(ssh_config, config.address(), handler)
             .await
             .map_err(|e| {
-                if rejected.load(Ordering::SeqCst) {
-                    ProtocolError::HostKeyRejected
-                } else {
-                    ProtocolError::ConnectionFailed(e.to_string())
-                }
+                refused
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| ProtocolError::ConnectionFailed(e.to_string()))
             })?;
 
         // Authenticate based on method
