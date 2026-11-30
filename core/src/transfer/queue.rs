@@ -22,7 +22,8 @@
 //! is stopped through its [`TransferControl`]; the worker then sets the new
 //! status. A paused or failed item keeps the partial file it wrote and
 //! continues it on resume, unless the source changed since. A cancelled item
-//! deletes its own partial file, never a destination it did not write to.
+//! deletes the partial file it created, never a destination it did not write
+//! to or one it continued at the user's request.
 //!
 //! Transfers and their conflict checks run over a connection of the queue's
 //! own, so the browse connection stays free for listings. The queue opens it
@@ -115,7 +116,8 @@ struct Written {
     confirmed: u64,
     /// The item's first write continued the file it found (conflict answer
     /// `Resume`) instead of replacing it. `before` is then that file, which
-    /// is the user's, not the item's: the item only appends to it.
+    /// is the user's, not the item's: the item only appends to it, and a
+    /// cancel leaves it in place.
     continued: bool,
 }
 
@@ -441,7 +443,8 @@ impl TransferQueue {
     /// A partial file a paused or requeued item wrote earlier is deleted by
     /// the worker before its next item (after a running transfer); a
     /// failure arrives as a second `Cancelled` with the error. A
-    /// destination the item never wrote to is left alone.
+    /// destination the item never wrote to, or one it continued (conflict
+    /// answer `Resume`), is left alone.
     pub fn cancel(self: &Arc<Self>, id: TransferId) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.entry(id) else { return false };
@@ -749,8 +752,10 @@ impl TransferQueue {
     /// before, stays. `Ok` means nothing of the item's is left there.
     async fn delete_written(&self, written: &Written) -> Result<(), String> {
         // Without knowing the file before the first write it may still be
-        // the user's old one: never delete it.
-        if written.before.is_none() {
+        // the user's old one: never delete it. A file the item continued
+        // (conflict answer `Resume`) was not created by it: it stays, with
+        // what the item appended, and can be continued again later.
+        if written.before.is_none() || written.continued {
             return Ok(());
         }
         match written.direction {
@@ -1948,6 +1953,42 @@ mod tests {
         let first = f.observer.first_progress_after_start(ids[0], 1).expect("progress after resume");
         assert!(first >= 8192, "resumed transfer started at {first}");
         assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cancel_after_conflict_resume_keeps_file() {
+        let data = pattern(BIG, 10);
+        let f = fixture(slow_server().with_file("/srv/big.bin", &data, 1), vec![answer(ConflictAction::Resume, false)], None);
+        f.local_file("big.bin", &data[..8192]);
+        let ids = f.queue.enqueue(vec![f.download("big.bin")]);
+        // Wait until the item added bytes of its own.
+        f.observer.wait_for("appended bytes", |events| events.iter().any(|e| matches!(e, Event::Progress(i, b) if *i == ids[0] && *b > 8192)));
+        assert!(f.queue.pause(ids[0]));
+        f.wait_resting();
+        let paused = std::fs::read(f.local.join("big.bin")).unwrap();
+        assert!(paused.len() > 8192 && paused.len() < BIG, "partial file of {} bytes", paused.len());
+
+        assert!(f.queue.cancel(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Cancelled, None)));
+        // Not created by this transfer: it stays, with what was written.
+        assert_eq!(std::fs::read(f.local.join("big.bin")).unwrap(), paused);
+        assert_eq!(&paused[..], &data[..paused.len()]);
+    }
+
+    #[test]
+    fn cancel_active_conflict_resume_keeps_file() {
+        let data = pattern(BIG, 11);
+        // The user's partial upload on the server, newer than the source.
+        let f = fixture(slow_server().with_file("/srv/big.bin", &data[..8192], FUTURE), vec![answer(ConflictAction::Resume, false)], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &data)]);
+        f.observer.wait_for("appended bytes", |events| events.iter().any(|e| matches!(e, Event::Progress(i, b) if *i == ids[0] && *b > 8192)));
+        assert!(f.queue.cancel(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Cancelled, None)));
+        let kept = f.server.file("/srv/big.bin").expect("continued file stays");
+        assert!(kept.len() > 8192, "{} bytes", kept.len());
+        assert_eq!(&kept[..], &data[..kept.len()]);
     }
 
     #[test]
