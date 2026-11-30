@@ -164,16 +164,10 @@ jobs:
     # macos-26 ships the Xcode with Swift 6.2 that the app needs
     # (@concurrent); the default Xcode of macos-15 is too old.
     runs-on: macos-26
-    # The Linux tarballs from the build job are attached to the release
-    # together with the ZIP.
-    needs: [build]
-    # Needed only to attach the archives to the GitHub release on tags.
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
-          # gh gets its token through GH_TOKEN below
+          # Nothing in this job pushes; the release job uploads the ZIP
           persist-credentials: false
 
       - name: Select newest stable Xcode
@@ -220,15 +214,34 @@ jobs:
           path: dist/*.zip
           retention-days: 14
 
+  # On tags: the macOS ZIP and both Linux tarballs (which FlatPark
+  # installs) go to the GitHub release. A separate job so that the macOS
+  # and Linux builds keep running in parallel on every push.
+  release-assets:
+    name: Release assets
+    needs: [build, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # gh gets its token through GH_TOKEN below
+          persist-credentials: false
+
       - uses: actions/download-artifact@v8
-        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: macos-arm64
+          path: dist
+
+      - uses: actions/download-artifact@v8
         with:
           pattern: linux-*
           path: dist-linux
           merge-multiple: true
 
       - name: Attach to GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
