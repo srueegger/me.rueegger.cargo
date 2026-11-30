@@ -8,8 +8,9 @@
 
 import SwiftUI
 
-/// The queue below the file lists: header with "Clear", then one row per
-/// transfer (`transfer_revealer` in `data/ui/window.ui`).
+/// The queue below the file lists: header with "Pause All"/"Resume All"
+/// and "Clear", then one row per transfer (`transfer_revealer` in
+/// `data/ui/window.ui`).
 struct TransferListView: View {
     let model: TransferQueueModel
 
@@ -19,6 +20,16 @@ struct TransferListView: View {
                 Text("Transfers")
                     .font(.headline)
                 Spacer()
+                switch model.headerAction {
+                case .pause:
+                    Button("Pause All") { model.pauseAll() }
+                        .controlSize(.small)
+                case .resume:
+                    Button("Resume All") { model.resumeAll() }
+                        .controlSize(.small)
+                case .hidden:
+                    EmptyView()
+                }
                 Button {
                     model.clearCompleted()
                 } label: {
@@ -31,7 +42,7 @@ struct TransferListView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             List(model.items) { row in
-                TransferRowView(row: row)
+                TransferRowView(row: row, model: model)
             }
             .listStyle(.plain)
             .frame(height: 150)
@@ -39,9 +50,11 @@ struct TransferListView: View {
     }
 }
 
-/// Direction arrow, name, progress bar and status text (`status_label`).
+/// Direction arrow, name, progress bar, status text (`status_label`) and
+/// the buttons the row's status offers.
 struct TransferRowView: View {
     let row: TransferRow
+    let model: TransferQueueModel
 
     var body: some View {
         HStack(spacing: 8) {
@@ -60,7 +73,33 @@ struct TransferRowView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: 200, alignment: .trailing)
+                .help(row.statusHelp ?? "")
+            HStack(spacing: 2) {
+                ForEach(row.actions, id: \.self) { action in
+                    Button {
+                        perform(action)
+                    } label: {
+                        Image(systemName: action.systemImage)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(action.label)
+                    .accessibilityLabel(action.label)
+                }
+            }
+            // Room for two buttons, so the columns line up between rows
+            .frame(width: 44, alignment: .trailing)
         }
         .padding(.vertical, 2)
+    }
+
+    private func perform(_ action: TransferRowAction) {
+        switch action {
+        case .pause: model.pause(row.id)
+        case .resume: model.resume(row.id)
+        case .cancel: model.cancel(row.id)
+        case .retry: model.retry(row.id)
+        case .remove: model.remove(row.id)
+        }
     }
 }

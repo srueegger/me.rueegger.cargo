@@ -18,6 +18,8 @@ final class LocalizationTests: XCTestCase {
             "No Saved Connections", "Keyboard Shortcuts", "Replace", "Keep Both",
             "Open in Finder", "Quit Cargo while transfers are running?", "Save Password", "Close",
             "New Folder", "Create", "Folder created", "Create folder failed: %@", "About Cargo", "Source Code", "Quick Look", "Space",
+            "Pause All", "Resume All", "Paused", "Cancelled: %@", "%@ left", "Source: %@ · Destination: %@",
+            "Unknown Server", "Server Key Has Changed", "Trust", "Trust New Key", "Server key not confirmed",
         ]
         for key in keys {
             let value = bundle.localizedString(forKey: key, value: nil, table: nil)

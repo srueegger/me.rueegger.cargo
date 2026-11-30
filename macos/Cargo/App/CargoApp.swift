@@ -93,12 +93,24 @@ struct MainView: View {
             }
         }
         .sheet(item: conflict) { request in
-            ConflictSheet(filename: request.filename) { answer in
+            ConflictSheet(request: request) { answer in
                 model.transfers.answerConflict(answer, id: request.id)
             }
         }
-        .onAppear { model.transfers.canAskConflicts = true }
-        .onDisappear { model.transfers.canAskConflicts = false }
+        .sheet(item: hostKey) { request in
+            HostKeySheet(request: request) { trusted in
+                model.hostKeys.answer(trusted, id: request.id)
+            }
+            .onDisappear { model.hostKeys.dismissed(request.id) }
+        }
+        .onAppear {
+            model.transfers.canAskConflicts = true
+            model.hostKeys.canAsk = true
+        }
+        .onDisappear {
+            model.transfers.canAskConflicts = false
+            model.hostKeys.canAsk = false
+        }
         .alert(
             model.errorMessage ?? "",
             isPresented: Binding(
@@ -114,6 +126,12 @@ struct MainView: View {
     /// the setter has nothing to do.
     private var conflict: Binding<ConflictRequest?> {
         Binding(get: { model.transfers.conflicts.first }, set: { _ in })
+    }
+
+    /// The oldest waiting host key question; answered by the sheet's
+    /// buttons, or "no" when the sheet goes away without one.
+    private var hostKey: Binding<HostKeyRequest?> {
+        Binding(get: { model.hostKeys.questions.first }, set: { _ in })
     }
 
     private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
