@@ -29,6 +29,10 @@ pub enum Status {
     Completed,
     Failed,
     Skipped,
+    /// Stopped by the user; `resume` queues it again.
+    Paused,
+    /// Stopped for good by the user; `retry` queues it again.
+    Cancelled,
 }
 
 /// One selected entry in a file list, before folders are expanded.

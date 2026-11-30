@@ -36,6 +36,7 @@ enum QueueEvent {
     Status(TransferId, Status, Option<String>),
     Progress(TransferId, u64, Option<u64>),
     Drained(QueueSummary),
+    Removed(TransferId),
     Conflict(String, async_channel::Sender<Option<ConflictResolution>>),
 }
 
@@ -66,6 +67,9 @@ impl TransferObserver for ChannelBridge {
     }
     fn queue_drained(&self, summary: QueueSummary) {
         self.send(QueueEvent::Drained(summary));
+    }
+    fn item_removed(&self, id: TransferId) {
+        self.send(QueueEvent::Removed(id));
     }
 }
 
@@ -222,6 +226,13 @@ impl GtkTransferQueue {
                     item.set_total_bytes(total);
                     if total > 0 {
                         item.set_progress(bytes as f64 / total as f64);
+                    }
+                }
+            }
+            QueueEvent::Removed(id) => {
+                if let Some(item) = self.items.borrow_mut().remove(&id) {
+                    if let Some(position) = self.store.find(&item) {
+                        self.store.remove(position);
                     }
                 }
             }

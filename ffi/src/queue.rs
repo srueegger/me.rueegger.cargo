@@ -31,6 +31,8 @@ pub enum FfiStatus {
     Completed,
     Failed,
     Skipped,
+    Paused,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -165,6 +167,11 @@ impl TransferObserver for ObserverBridge {
     fn queue_drained(&self, summary: QueueSummary) {
         self.0.queue_drained(summary.into());
     }
+    fn item_removed(&self, _id: TransferId) {
+        // TODO(Task 8): forward to `FfiTransferObserver::item_removed`.
+        // Until then only `clear_finished` removes items over FFI, and it
+        // returns their ids.
+    }
 }
 
 struct ResolverBridge(Arc<dyn FfiConflictResolver>);
@@ -202,6 +209,8 @@ impl From<Status> for FfiStatus {
             Status::Completed => Self::Completed,
             Status::Failed => Self::Failed,
             Status::Skipped => Self::Skipped,
+            Status::Paused => Self::Paused,
+            Status::Cancelled => Self::Cancelled,
         }
     }
 }

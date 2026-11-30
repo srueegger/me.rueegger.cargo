@@ -13,9 +13,16 @@
 //! tokio thread; frontends hop to their main thread themselves). When a
 //! destination exists, the queue asks the frontend through
 //! [`ConflictResolver`] unless an answer was remembered for the current
-//! round. A round ends when no queued item is left: then
+//! round. A round ends when no item is `Queued` or `Active` any more
+//! (paused ones do not hold it open): then
 //! [`TransferObserver::queue_drained`] fires and the remembered answer is
 //! forgotten.
+//!
+//! Items can be paused, resumed, cancelled and retried. A running transfer
+//! is stopped through its [`TransferControl`]; the worker then sets the new
+//! status. A paused or failed item keeps the partial file it wrote and
+//! continues it on resume, unless the source changed since. A cancelled item
+//! deletes its own partial file, never a destination it did not write to.
 //!
 //! Transfers and their conflict checks run over a connection of the queue's
 //! own, so the browse connection stays free for listings. The queue opens it
@@ -28,7 +35,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::connection::{runtime, ConnectionHandle};
-use crate::protocol::{ProtocolError, TransferControl, TransferProgress};
+use crate::protocol::{Interruption, ProtocolError, TransferControl, TransferProgress};
 use crate::transfer::{
     local_file_info, remote_file_exists, should_transfer, ConflictAction, ConflictResolution,
     Direction, Status, TransferId, TransferRequest,
@@ -39,6 +46,9 @@ pub struct TransferInfo {
     pub id: TransferId,
     pub request: TransferRequest,
     pub status: Status,
+    /// The item left a partial destination file of its own (paused, failed,
+    /// or cancelled with a failed delete). For display only.
+    pub partial: bool,
 }
 
 /// What a finished round achieved, for the frontend's notification.
@@ -61,8 +71,11 @@ pub trait TransferObserver: Send + Sync {
     fn item_added(&self, info: TransferInfo);
     fn status_changed(&self, id: TransferId, status: Status, error: Option<String>);
     fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>);
-    /// No queued item is left. `summary` covers only this round.
+    /// Nothing is `Queued` or `Active` any more. `summary` covers only this
+    /// round.
     fn queue_drained(&self, summary: QueueSummary);
+    /// The item left the queue (`remove`, `clear_*`, `discard_inactive`).
+    fn item_removed(&self, id: TransferId);
 }
 
 #[async_trait::async_trait]
@@ -72,15 +85,88 @@ pub trait ConflictResolver: Send + Sync {
     async fn resolve(&self, filename: &str) -> Option<ConflictResolution>;
 }
 
+/// One item and what the queue keeps about it besides `info`.
+struct Entry {
+    info: TransferInfo,
+    /// Stops the running transfer. Replaced by a fresh one whenever the
+    /// item is queued again.
+    control: TransferControl,
+    /// This item has written to `target`, so it may continue or delete it.
+    wrote_destination: bool,
+    /// Local and remote path the item writes to, after the conflict check
+    /// (a rename changes it).
+    target: Option<(PathBuf, String)>,
+    /// Size and modification time of the source when the transfer started
+    /// from zero. A resume continues only while the source still matches.
+    source_stamp: Option<(u64, Option<i64>)>,
+    /// `resume` came while a requested pause had not stopped the transfer
+    /// yet: queue it again instead of pausing.
+    resume_after_stop: bool,
+    /// `discard_inactive` ran while the item was stopping: remove it once
+    /// it stopped.
+    discard_when_stopped: bool,
+    /// The partial file of the cancelled item is being deleted.
+    cleaning: bool,
+}
+
+impl Entry {
+    fn new(info: TransferInfo) -> Self {
+        Self {
+            info,
+            control: TransferControl::new(),
+            wrote_destination: false,
+            target: None,
+            source_stamp: None,
+            resume_after_stop: false,
+            discard_when_stopped: false,
+            cleaning: false,
+        }
+    }
+
+    fn status(&self) -> Status {
+        self.info.status
+    }
+
+    fn set_status(&mut self, status: Status) {
+        self.info.status = status;
+        self.info.partial = self.wrote_destination && status != Status::Completed;
+    }
+
+    /// Forget the destination after it was deleted.
+    fn forget_destination(&mut self) {
+        self.wrote_destination = false;
+        self.target = None;
+        self.source_stamp = None;
+        self.info.partial = false;
+    }
+}
+
 #[derive(Default)]
 struct State {
-    items: Vec<TransferInfo>,
+    items: Vec<Entry>,
+    /// A worker (`run`) is alive.
     running: bool,
     policy: Option<ConflictAction>,
     /// Results of the current round.
     round: QueueSummary,
     /// Closes the transfer connection after a round; a new round aborts it.
     idle_timer: Option<tokio::task::AbortHandle>,
+}
+
+impl State {
+    fn position(&self, id: TransferId) -> Option<usize> {
+        self.items.iter().position(|e| e.info.id == id)
+    }
+
+    fn entry(&mut self, id: TransferId) -> Option<&mut Entry> {
+        self.items.iter_mut().find(|e| e.info.id == id)
+    }
+}
+
+/// What the worker found when a transfer ended.
+enum Outcome {
+    Done(Status, Option<String>),
+    Paused,
 }
 
 /// Process-wide, so ids stay unique when a frontend mirrors several queues
@@ -144,63 +230,242 @@ impl TransferQueue {
 
     fn enqueue_at(self: &Arc<Self>, requests: Vec<TransferRequest>, front: bool) -> Vec<TransferId> {
         let mut ids = Vec::with_capacity(requests.len());
-        let start = {
-            let mut state = self.state.lock().unwrap();
-            let mut at = if front {
-                state.items.iter().position(|i| i.status == Status::Queued)
-            } else {
-                None
-            }
-            .unwrap_or(state.items.len());
-            for request in requests {
-                let info = TransferInfo {
-                    id: TransferId(NEXT_ID.fetch_add(1, Ordering::SeqCst)),
-                    request,
-                    status: Status::Queued,
-                };
-                ids.push(info.id);
-                state.items.insert(at, info.clone());
-                at += 1;
-                self.observer.item_added(info);
-            }
-            let start = !state.running && !ids.is_empty();
-            if start {
-                state.running = true;
-                if let Some(timer) = state.idle_timer.take() {
-                    timer.abort();
-                }
-            }
-            start
-        };
-        if start {
-            let queue = self.clone();
-            self.rt.spawn(async move { queue.run().await });
+        let mut state = self.state.lock().unwrap();
+        let mut at = if front {
+            state.items.iter().position(|e| e.status() == Status::Queued)
+        } else {
+            None
+        }
+        .unwrap_or(state.items.len());
+        for request in requests {
+            let info = TransferInfo {
+                id: TransferId(NEXT_ID.fetch_add(1, Ordering::SeqCst)),
+                request,
+                status: Status::Queued,
+                partial: false,
+            };
+            ids.push(info.id);
+            state.items.insert(at, Entry::new(info.clone()));
+            at += 1;
+            self.observer.item_added(info);
+        }
+        if !ids.is_empty() {
+            self.start_worker(&mut state);
         }
         ids
     }
 
-    /// Remove completed, failed and skipped items; returns their ids.
-    pub fn clear_finished(&self) -> Vec<TransferId> {
-        let mut state = self.state.lock().unwrap();
-        let (done, keep): (Vec<_>, Vec<_>) = state.items.drain(..).partition(|i| {
-            matches!(i.status, Status::Completed | Status::Failed | Status::Skipped)
-        });
-        state.items = keep;
-        done.into_iter().map(|i| i.id).collect()
+    /// Start the worker unless it runs. Called with the state locked, so a
+    /// worker that is about to end sees the new item or has already ended.
+    fn start_worker(self: &Arc<Self>, state: &mut State) {
+        if state.running {
+            return;
+        }
+        state.running = true;
+        if let Some(timer) = state.idle_timer.take() {
+            timer.abort();
+        }
+        let queue = self.clone();
+        self.rt.spawn(async move { queue.run().await });
     }
 
+    /// Put the item at `index` behind the waiting items, with a fresh
+    /// control, and report it as `Queued`.
+    fn requeue(&self, state: &mut State, index: usize) {
+        let mut entry = state.items.remove(index);
+        entry.control = TransferControl::new();
+        entry.resume_after_stop = false;
+        entry.discard_when_stopped = false;
+        entry.set_status(Status::Queued);
+        let at = state
+            .items
+            .iter()
+            .rposition(|e| e.status() == Status::Queued)
+            .map(|i| i + 1)
+            .unwrap_or(index);
+        self.observer.status_changed(entry.info.id, Status::Queued, None);
+        state.items.insert(at, entry);
+    }
+
+    /// `Queued` → `Paused`. An `Active` transfer is asked to stop; the
+    /// worker reports `Paused` once it did (within about a second).
+    pub fn pause(self: &Arc<Self>, id: TransferId) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.entry(id) else { return false };
+        match entry.status() {
+            Status::Queued => {
+                entry.set_status(Status::Paused);
+                self.observer.status_changed(id, Status::Paused, None);
+                true
+            }
+            Status::Active => match entry.control.requested() {
+                None => {
+                    entry.control.pause();
+                    true
+                }
+                // Paused and resumed while still stopping: stay paused.
+                Some(Interruption::Pause) if entry.resume_after_stop => {
+                    entry.resume_after_stop = false;
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// `Paused` → `Queued`, behind the waiting items. A transfer that was
+    /// asked to pause but has not stopped yet is queued again once it did.
+    pub fn resume(self: &Arc<Self>, id: TransferId) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(index) = state.position(id) else { return false };
+        let entry = &mut state.items[index];
+        match entry.status() {
+            Status::Paused => {
+                self.requeue(&mut state, index);
+                self.start_worker(&mut state);
+                true
+            }
+            Status::Active if entry.control.requested() == Some(Interruption::Pause) && !entry.resume_after_stop => {
+                entry.resume_after_stop = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `Queued`/`Paused` → `Cancelled`. An `Active` transfer is asked to
+    /// stop; the worker deletes its partial file and reports `Cancelled`.
+    /// A partial file a paused or requeued item wrote earlier is deleted in
+    /// the background; a failure arrives as a second `Cancelled` with the
+    /// error. A destination the item never wrote to is left alone.
+    pub fn cancel(self: &Arc<Self>, id: TransferId) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.entry(id) else { return false };
+        match entry.status() {
+            Status::Queued | Status::Paused => {
+                entry.set_status(Status::Cancelled);
+                let clean_up = entry.wrote_destination;
+                entry.cleaning = clean_up;
+                self.observer.status_changed(id, Status::Cancelled, None);
+                if clean_up {
+                    let queue = self.clone();
+                    self.rt.spawn(async move { queue.clean_up_cancelled(id).await });
+                }
+                true
+            }
+            Status::Active if entry.control.requested() != Some(Interruption::Cancel) => {
+                entry.control.cancel();
+                entry.resume_after_stop = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `Failed`/`Cancelled` → `Queued`, behind the waiting items. An item
+    /// with a partial file of its own continues it.
+    pub fn retry(self: &Arc<Self>, id: TransferId) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(index) = state.position(id) else { return false };
+        let entry = &state.items[index];
+        // While its partial file is being deleted, a retry could write
+        // into a file that is about to vanish.
+        if !matches!(entry.status(), Status::Failed | Status::Cancelled) || entry.cleaning {
+            return false;
+        }
+        self.requeue(&mut state, index);
+        self.start_worker(&mut state);
+        true
+    }
+
+    /// Pause every `Queued` and `Active` item; returns those it paused.
+    pub fn pause_all(self: &Arc<Self>) -> Vec<TransferId> {
+        let ids: Vec<_> = self.state.lock().unwrap().items.iter().map(|e| e.info.id).collect();
+        ids.into_iter().filter(|id| self.pause(*id)).collect()
+    }
+
+    /// Resume every `Paused` item, in list order; returns those it resumed.
+    pub fn resume_all(self: &Arc<Self>) -> Vec<TransferId> {
+        let ids: Vec<_> = self.state.lock().unwrap().items.iter().map(|e| e.info.id).collect();
+        ids.into_iter().filter(|id| self.resume(*id)).collect()
+    }
+
+    /// Remove one finished item (`Completed`, `Skipped`, `Failed`,
+    /// `Cancelled`). Running, waiting and paused items stay.
+    pub fn remove(self: &Arc<Self>, id: TransferId) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(index) = state.position(id) else { return false };
+        if !matches!(
+            state.items[index].status(),
+            Status::Completed | Status::Skipped | Status::Failed | Status::Cancelled
+        ) {
+            return false;
+        }
+        state.items.remove(index);
+        self.observer.item_removed(id);
+        true
+    }
+
+    /// Remove `Completed` and `Skipped` items (end of a round).
+    pub fn clear_succeeded(&self) -> Vec<TransferId> {
+        self.remove_where(|e| matches!(e.status(), Status::Completed | Status::Skipped))
+    }
+
+    /// Remove every finished item: `Completed`, `Skipped`, `Failed` and
+    /// `Cancelled`.
+    pub fn clear_finished(&self) -> Vec<TransferId> {
+        self.remove_where(|e| {
+            matches!(e.status(), Status::Completed | Status::Skipped | Status::Failed | Status::Cancelled)
+        })
+    }
+
+    /// Remove `Paused`, `Failed` and `Cancelled` items, for a disconnect.
+    /// Their partial files stay. Running items go on; one that is stopping
+    /// is removed once it stopped, unless it was resumed meanwhile.
+    pub fn discard_inactive(&self) -> Vec<TransferId> {
+        let mut state = self.state.lock().unwrap();
+        for entry in state.items.iter_mut() {
+            if entry.status() == Status::Active && entry.control.requested().is_some() && !entry.resume_after_stop {
+                entry.discard_when_stopped = true;
+            }
+        }
+        drop(state);
+        self.remove_where(|e| matches!(e.status(), Status::Paused | Status::Failed | Status::Cancelled))
+    }
+
+    fn remove_where(&self, remove: impl Fn(&Entry) -> bool) -> Vec<TransferId> {
+        let mut state = self.state.lock().unwrap();
+        let (gone, keep): (Vec<_>, Vec<_>) = state.items.drain(..).partition(|e| remove(e));
+        state.items = keep;
+        gone.into_iter()
+            .map(|e| {
+                self.observer.item_removed(e.info.id);
+                e.info.id
+            })
+            .collect()
+    }
+
+    /// Something is `Queued` or `Active`. Paused items do not count.
     pub fn is_running(&self) -> bool {
-        self.state.lock().unwrap().running
+        self.state
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .any(|e| matches!(e.status(), Status::Queued | Status::Active))
     }
 
     async fn run(self: Arc<Self>) {
         loop {
             let next = {
                 let mut state = self.state.lock().unwrap();
-                match state.items.iter_mut().find(|i| i.status == Status::Queued) {
-                    Some(item) => {
-                        item.status = Status::Active;
-                        Some((item.id, item.request.clone()))
+                match state.items.iter_mut().find(|e| e.status() == Status::Queued) {
+                    Some(entry) => {
+                        entry.set_status(Status::Active);
+                        let id = entry.info.id;
+                        self.observer.status_changed(id, Status::Active, None);
+                        Some((id, entry.info.request.clone(), entry.control.clone()))
                     }
                     None => {
                         state.running = false;
@@ -208,37 +473,120 @@ impl TransferQueue {
                         // Under the lock: a round started by a concurrent
                         // enqueue can only report after this one ended.
                         self.observer.queue_drained(std::mem::take(&mut state.round));
-                        let timer = self.rt.spawn(close_when_idle(Arc::downgrade(&self)));
-                        if let Some(old) = state.idle_timer.replace(timer.abort_handle()) {
-                            old.abort();
-                        }
+                        self.arm_idle_timer(&mut state);
                         None
                     }
                 }
             };
-            let Some((id, request)) = next else { return };
-            self.observer.status_changed(id, Status::Active, None);
-            let (status, error) = match self.process(id, &request).await {
-                Ok(true) => (Status::Completed, None),
-                Ok(false) => (Status::Skipped, None),
-                Err(e) => (Status::Failed, Some(e.to_string())),
+            let Some((id, request, control)) = next else { return };
+            let outcome = match self.process(id, &request, &control).await {
+                Ok(true) => Outcome::Done(Status::Completed, None),
+                Ok(false) => Outcome::Done(Status::Skipped, None),
+                // The control decides: a cancel overrides a pause the
+                // transfer may have stopped for.
+                Err(ProtocolError::Interrupted(_)) => match control.requested() {
+                    Some(Interruption::Cancel) => Outcome::Done(Status::Cancelled, self.delete_partial(id).await),
+                    _ => Outcome::Paused,
+                },
+                Err(e) => Outcome::Done(Status::Failed, Some(e.to_string())),
             };
-            {
-                let mut state = self.state.lock().unwrap();
-                if let Some(item) = state.items.iter_mut().find(|i| i.id == id) {
-                    item.status = status;
-                }
-                match (status, request.direction) {
-                    (Status::Completed, Direction::Upload) => state.round.uploads_completed += 1,
-                    (Status::Completed, Direction::Download) => state.round.downloads_completed += 1,
-                    (Status::Failed, _) => state.round.failed += 1,
-                    _ => {}
-                }
-                if status == Status::Completed {
-                    state.round.last_completed = Some((request.filename.clone(), request.direction));
-                }
+            self.finish(id, &request, outcome);
+        }
+    }
+
+    /// Record how the item's transfer ended and report it.
+    fn finish(&self, id: TransferId, request: &TransferRequest, outcome: Outcome) {
+        let mut state = self.state.lock().unwrap();
+        let Some(index) = state.position(id) else { return };
+        let (status, error) = match outcome {
+            Outcome::Paused if state.items[index].resume_after_stop => {
+                self.requeue(&mut state, index);
+                return;
             }
-            self.observer.status_changed(id, status, error);
+            Outcome::Paused => (Status::Paused, None),
+            Outcome::Done(status, error) => (status, error),
+        };
+        let entry = &mut state.items[index];
+        entry.set_status(status);
+        let discard = entry.discard_when_stopped && matches!(status, Status::Paused | Status::Failed | Status::Cancelled);
+        match (status, request.direction) {
+            (Status::Completed, Direction::Upload) => state.round.uploads_completed += 1,
+            (Status::Completed, Direction::Download) => state.round.downloads_completed += 1,
+            (Status::Failed, _) => state.round.failed += 1,
+            _ => {}
+        }
+        if status == Status::Completed {
+            state.round.last_completed = Some((request.filename.clone(), request.direction));
+        }
+        self.observer.status_changed(id, status, error);
+        if discard {
+            state.items.remove(index);
+            self.observer.item_removed(id);
+        }
+    }
+
+    /// Start the timer that closes the transfer connection, replacing one
+    /// that runs.
+    fn arm_idle_timer(self: &Arc<Self>, state: &mut State) {
+        let timer = self.rt.spawn(close_when_idle(Arc::downgrade(self)));
+        if let Some(old) = state.idle_timer.replace(timer.abort_handle()) {
+            old.abort();
+        }
+    }
+
+    /// Delete the partial file of a cancelled item that was not running.
+    async fn clean_up_cancelled(self: Arc<Self>, id: TransferId) {
+        let error = self.delete_partial(id).await;
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state.entry(id) {
+            entry.cleaning = false;
+            if error.is_some() && entry.status() == Status::Cancelled {
+                self.observer.status_changed(id, Status::Cancelled, error);
+            }
+        }
+        // Deleting a remote file may have opened the transfer connection.
+        if !state.running {
+            self.arm_idle_timer(&mut state);
+        }
+    }
+
+    /// Delete the destination the item wrote to. `None` when it is gone
+    /// (or was never written), else the error.
+    async fn delete_partial(&self, id: TransferId) -> Option<String> {
+        let (direction, target) = {
+            let mut state = self.state.lock().unwrap();
+            let entry = state.entry(id)?;
+            if !entry.wrote_destination {
+                return None;
+            }
+            (entry.info.request.direction, entry.target.clone()?)
+        };
+        let (local_path, remote_path) = target;
+        let result = match direction {
+            Direction::Download => match std::fs::remove_file(&local_path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.to_string()),
+            },
+            Direction::Upload => self.delete_remote(&remote_path).await.map_err(|e| e.to_string()),
+        };
+        if result.is_ok() {
+            if let Some(entry) = self.state.lock().unwrap().entry(id) {
+                entry.forget_destination();
+            }
+        }
+        result.err()
+    }
+
+    /// Delete a remote file over the transfer connection. A file that is
+    /// already gone counts as deleted.
+    async fn delete_remote(&self, path: &str) -> Result<(), ProtocolError> {
+        let conn = self.transfer_connection().await?;
+        let Err(error) = conn.delete(path).await else { return Ok(()) };
+        self.note_failure(&conn, &error).await;
+        match conn.list_dir(remote_parent(path)).await {
+            Ok(entries) if remote_file_exists(&entries, remote_name(path)).is_none() => Ok(()),
+            _ => Err(error),
         }
     }
 
@@ -288,12 +636,12 @@ impl TransferQueue {
         }
     }
 
-    /// Close the transfer connection unless a new round has started.
+    /// Close the transfer connection unless the queue works again.
     async fn close_idle_connection(&self) {
         // Holding the slot keeps a new round from picking up the
         // connection while it is closed; that round opens a new one.
         let mut slot = self.transfer_conn.lock().await;
-        if self.is_running() {
+        if self.state.lock().unwrap().running {
             return;
         }
         if let Some(conn) = slot.take() {
@@ -303,19 +651,79 @@ impl TransferQueue {
         }
     }
 
-    /// Conflict check and transfer. `Ok(false)` = skipped.
-    async fn process(&self, id: TransferId, request: &TransferRequest) -> Result<bool, ProtocolError> {
-        let mut local_path = request.local_path.clone();
-        let mut remote_path = request.remote_path.clone();
+    /// Conflict check (or resume) and transfer. `Ok(false)` = skipped.
+    async fn process(
+        &self,
+        id: TransferId,
+        request: &TransferRequest,
+        control: &TransferControl,
+    ) -> Result<bool, ProtocolError> {
+        if let Some(interruption) = control.requested() {
+            return Err(ProtocolError::Interrupted(interruption));
+        }
         let conn = self.transfer_connection().await?;
-
-        let existing = match self.existing_destination(&conn, request).await {
-            Ok(existing) => existing,
+        let resumed = {
+            let mut state = self.state.lock().unwrap();
+            state
+                .entry(id)
+                .filter(|e| e.wrote_destination)
+                .map(|e| (e.target.clone(), e.source_stamp))
+        };
+        let prepared = match resumed {
+            Some((target, stamp)) => self.prepare_resume(&conn, request, target, stamp).await,
+            None => self.prepare_fresh(&conn, request).await,
+        };
+        let (local_path, remote_path, offset, stamp) = match prepared {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => return Ok(false),
             Err(e) => {
                 self.note_failure(&conn, &e).await;
                 return Err(e);
             }
         };
+
+        {
+            // Checked under the lock that records the write, so a pause
+            // before this point never touches the destination.
+            let mut state = self.state.lock().unwrap();
+            if let Some(interruption) = control.requested() {
+                return Err(ProtocolError::Interrupted(interruption));
+            }
+            if let Some(entry) = state.entry(id) {
+                entry.wrote_destination = true;
+                entry.target = Some((local_path.clone(), remote_path.clone()));
+                if offset == 0 {
+                    entry.source_stamp = stamp;
+                }
+            }
+        }
+
+        let (tx, rx) = async_channel::unbounded::<TransferProgress>();
+        let observer = self.observer.clone();
+        let forward = runtime().spawn(async move {
+            while let Ok(p) = rx.recv().await {
+                observer.progress(id, p.bytes_transferred, p.total_bytes);
+            }
+        });
+        let result = match request.direction {
+            Direction::Upload => conn.upload(&local_path, &remote_path, offset, Some(tx), control.clone()).await,
+            Direction::Download => conn.download(&remote_path, &local_path, offset, Some(tx), control.clone()).await,
+        };
+        // All progress events arrive before the final status.
+        let _ = forward.await;
+        if let Err(e) = &result {
+            self.note_failure(&conn, e).await;
+        }
+        result.map(|()| true)
+    }
+
+    /// First start: ask about an existing destination. `None` = skip.
+    /// Returns local path, remote path, offset (0) and the source stamp.
+    async fn prepare_fresh(&self, conn: &ConnectionHandle, request: &TransferRequest) -> Result<Option<Prepared>, ProtocolError> {
+        let mut local_path = request.local_path.clone();
+        let mut remote_path = request.remote_path.clone();
+        let existing = self.existing_destination(conn, request).await?;
+        let stamp = self.source_info(conn, request).await;
         if let Some((dest_size, dest_modified)) = existing {
             let remembered = self.state.lock().unwrap().policy;
             let action = match remembered {
@@ -330,7 +738,7 @@ impl TransferQueue {
                     None => ConflictAction::Skip,
                 },
             };
-            let (source_size, source_modified) = self.source_info(&conn, request).await;
+            let (source_size, source_modified) = stamp.unwrap_or((0, None));
             let dest = match request.direction {
                 Direction::Upload => remote_path.clone(),
                 Direction::Download => local_path.display().to_string(),
@@ -338,31 +746,43 @@ impl TransferQueue {
             let (proceed, new_dest) =
                 should_transfer(action, source_size, source_modified, dest_size, dest_modified, &dest);
             if !proceed {
-                return Ok(false);
+                return Ok(None);
             }
             match request.direction {
                 Direction::Upload => remote_path = new_dest,
                 Direction::Download => local_path = PathBuf::from(new_dest),
             }
         }
+        Ok(Some((local_path, remote_path, 0, stamp)))
+    }
 
-        let (tx, rx) = async_channel::unbounded::<TransferProgress>();
-        let observer = self.observer.clone();
-        let forward = runtime().spawn(async move {
-            while let Ok(p) = rx.recv().await {
-                observer.progress(id, p.bytes_transferred, p.total_bytes);
-            }
-        });
-        let result = match request.direction {
-            Direction::Upload => conn.upload(&local_path, &remote_path, 0, Some(tx), TransferControl::new()).await,
-            Direction::Download => conn.download(&remote_path, &local_path, 0, Some(tx), TransferControl::new()).await,
+    /// Restart of an item that wrote its destination: continue at the
+    /// destination's size, or start over when the destination is missing,
+    /// not smaller than the source, or the source changed since the start.
+    async fn prepare_resume(
+        &self,
+        conn: &ConnectionHandle,
+        request: &TransferRequest,
+        target: Option<(PathBuf, String)>,
+        started: Option<(u64, Option<i64>)>,
+    ) -> Result<Option<Prepared>, ProtocolError> {
+        let (local_path, remote_path) =
+            target.unwrap_or_else(|| (request.local_path.clone(), request.remote_path.clone()));
+        let dest_size = match request.direction {
+            Direction::Download => std::fs::metadata(&local_path).ok().filter(|m| m.is_file()).map(|m| m.len()),
+            Direction::Upload => match conn.list_dir(remote_parent(&remote_path)).await {
+                Ok(entries) => remote_file_exists(&entries, remote_name(&remote_path)).map(|e| e.size),
+                Err(e) if is_connection_error(&e) => return Err(e),
+                // Unknown size: start over rather than guess.
+                Err(_) => None,
+            },
         };
-        // All progress events arrive before the final status.
-        let _ = forward.await;
-        if let Err(e) = &result {
-            self.note_failure(&conn, e).await;
-        }
-        result.map(|()| true)
+        let stamp = self.source_info(conn, request).await;
+        let offset = match (dest_size, stamp, started) {
+            (Some(dest), Some(now), Some(then)) if now == then && dest < now.0 => dest,
+            _ => 0,
+        };
+        Ok(Some((local_path, remote_path, offset, stamp)))
     }
 
     /// Size and modification time of the destination if it exists. A
@@ -396,18 +816,21 @@ impl TransferQueue {
         }
     }
 
-    async fn source_info(&self, conn: &ConnectionHandle, request: &TransferRequest) -> (u64, Option<i64>) {
+    /// Size and modification time of the source, `None` if unknown.
+    async fn source_info(&self, conn: &ConnectionHandle, request: &TransferRequest) -> Option<(u64, Option<i64>)> {
         match request.direction {
-            Direction::Upload => local_file_info(&request.local_path).unwrap_or((0, None)),
+            Direction::Upload => local_file_info(&request.local_path),
             Direction::Download => match conn.list_dir(remote_parent(&request.remote_path)).await {
-                Ok(entries) => remote_file_exists(&entries, &request.filename)
-                    .map(|e| (e.size, e.modified))
-                    .unwrap_or((0, None)),
-                Err(_) => (0, None),
+                Ok(entries) => remote_file_exists(&entries, &request.filename).map(|e| (e.size, e.modified)),
+                Err(_) => None,
             },
         }
     }
 }
+
+/// Local path, remote path, offset and source stamp of a transfer about to
+/// start.
+type Prepared = (PathBuf, String, u64, Option<(u64, Option<i64>)>);
 
 /// Errors after which a connection is certainly unusable.
 fn is_connection_error(error: &ProtocolError) -> bool {
@@ -435,6 +858,10 @@ fn remote_parent(path: &str) -> &str {
         .unwrap_or("/")
 }
 
+fn remote_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -455,6 +882,7 @@ mod tests {
         Added(TransferId, String),
         Status(TransferId, Status, Option<String>),
         Progress(TransferId, u64),
+        Removed(TransferId),
     }
 
     struct RecordingObserver {
@@ -475,12 +903,43 @@ mod tests {
         fn queue_drained(&self, summary: QueueSummary) {
             let _ = self.drained.lock().unwrap().send(summary);
         }
+        fn item_removed(&self, id: TransferId) {
+            self.events.lock().unwrap().push(Event::Removed(id));
+        }
     }
 
     impl RecordingObserver {
         fn final_status(&self, id: TransferId) -> Option<(Status, Option<String>)> {
             self.events.lock().unwrap().iter().rev().find_map(|e| match e {
                 Event::Status(i, s, err) if *i == id && *s != Status::Active => Some((*s, err.clone())),
+                _ => None,
+            })
+        }
+        /// Wait until `check` holds for the events so far.
+        fn wait_for(&self, what: &str, check: impl Fn(&[Event]) -> bool) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !check(&self.events.lock().unwrap()) {
+                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        /// Wait until `id` reported progress beyond the start.
+        fn wait_progress(&self, id: TransferId) {
+            self.wait_for("progress", |events| events.iter().any(|e| matches!(e, Event::Progress(i, b) if *i == id && *b > 0)));
+        }
+        /// Status events of `id`, in order.
+        fn statuses(&self, id: TransferId) -> Vec<Status> {
+            self.events.lock().unwrap().iter().filter_map(|e| match e {
+                Event::Status(i, s, _) if *i == id => Some(*s),
+                _ => None,
+            }).collect()
+        }
+        /// The first progress event of `id` after its `n`-th (0-based) start.
+        fn first_progress_after_start(&self, id: TransferId, n: usize) -> Option<u64> {
+            let events = self.events.lock().unwrap();
+            let start = events.iter().enumerate().filter(|(_, e)| matches!(e, Event::Status(i, Status::Active, _) if *i == id)).nth(n)?.0;
+            events[start..].iter().find_map(|e| match e {
+                Event::Progress(i, b) if *i == id => Some(*b),
                 _ => None,
             })
         }
@@ -546,6 +1005,9 @@ mod tests {
         }
         fn upload(&self, name: &str, data: &[u8]) -> TransferRequest {
             TransferRequest { filename: name.into(), local_path: self.local_file(name, data), remote_path: format!("/srv/{name}"), direction: Direction::Upload }
+        }
+        fn download(&self, name: &str) -> TransferRequest {
+            TransferRequest { filename: name.into(), local_path: self.local.join(name), remote_path: format!("/srv/{name}"), direction: Direction::Download }
         }
         fn wait_drained(&self) -> QueueSummary {
             self.drained.recv_timeout(Duration::from_secs(10)).expect("queue drained")
@@ -943,5 +1405,254 @@ mod tests {
         assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Failed));
         assert_eq!(f.observer.final_status(ids[1]).map(|s| s.0), Some(Status::Completed));
         assert_eq!(f.server.connect_count(), 2, "the check found the connection alive");
+    }
+
+    /// 512 KB in 4 KB steps at 10 ms: about 1.3 s, long enough to interrupt.
+    const BIG: usize = 512 * 1024;
+
+    fn slow_server() -> MemoryProtocol {
+        let server = MemoryProtocol::new().with_dir("/srv");
+        server.set_chunk_delay(Duration::from_millis(10));
+        server
+    }
+
+    fn pattern(len: usize, seed: u8) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8 ^ seed).collect()
+    }
+
+    #[test]
+    fn pause_active_then_resume_continues_at_offset() {
+        let data = pattern(BIG, 7);
+        let f = fixture(slow_server().with_file("/srv/big.bin", &data, 1), vec![], None);
+        let ids = f.queue.enqueue(vec![f.download("big.bin")]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.pause(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Paused));
+        let partial = std::fs::metadata(f.local.join("big.bin")).unwrap().len();
+        assert!(partial > 0 && partial < BIG as u64, "partial file of {partial} bytes");
+
+        assert!(f.queue.resume(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert_eq!(std::fs::read(f.local.join("big.bin")).unwrap(), data);
+        let first = f.observer.first_progress_after_start(ids[0], 1).expect("progress after resume");
+        assert!(first > 0, "resumed transfer started at {first}");
+    }
+
+    #[test]
+    fn cancel_active_deletes_partial_download() {
+        let f = fixture(slow_server().with_file("/srv/big.bin", &pattern(BIG, 1), 1), vec![], None);
+        let ids = f.queue.enqueue(vec![f.download("big.bin")]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.cancel(ids[0]));
+        let summary = f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Cancelled, None)));
+        assert!(!f.local.join("big.bin").exists());
+        assert_eq!(summary.failed, 0);
+    }
+
+    #[test]
+    fn cancel_active_deletes_partial_upload() {
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &pattern(BIG, 2))]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.cancel(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Cancelled, None)));
+        assert!(f.server.file("/srv/big.bin").is_none(), "remote partial file is gone");
+        assert!(!f.queue.is_running());
+    }
+
+    #[test]
+    fn cancel_queued_keeps_existing_destination() {
+        let server = slow_server().with_file("/srv/b.txt", b"old", 1).with_file("/srv/d.txt", b"remote", 1);
+        let f = fixture(server, vec![answer(ConflictAction::Overwrite, false), answer(ConflictAction::Overwrite, false)], None);
+        let existing_local = f.local_file("d.txt", b"local");
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &pattern(BIG, 3)), f.upload("b.txt", b"new"), f.download("d.txt")]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.cancel(ids[1]));
+        assert!(f.queue.cancel(ids[2]));
+        assert!(!f.queue.cancel(ids[2]), "already cancelled");
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[1]), Some((Status::Cancelled, None)));
+        assert_eq!(f.observer.final_status(ids[2]), Some((Status::Cancelled, None)));
+        assert_eq!(f.server.file("/srv/b.txt").as_deref(), Some(&b"old"[..]));
+        assert_eq!(std::fs::read(existing_local).unwrap(), b"local");
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 0, "never asked about a cancelled item");
+    }
+
+    #[test]
+    fn cancel_paused_deletes_own_partial_file() {
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &pattern(BIG, 4))]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.pause(ids[0]));
+        f.wait_drained();
+        assert!(f.server.file("/srv/big.bin").is_some(), "paused upload keeps its partial file");
+        assert!(f.queue.cancel(ids[0]));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while f.server.file("/srv/big.bin").is_some() {
+            assert!(std::time::Instant::now() < deadline, "partial file of the cancelled upload stays");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Cancelled));
+    }
+
+    #[test]
+    fn retry_failed_resumes() {
+        let data = pattern(BIG, 5);
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &data)]);
+        f.observer.wait_progress(ids[0]);
+        f.server.set_offline(true);
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Failed));
+        let partial = f.server.file("/srv/big.bin").expect("partial upload").len();
+        assert!(partial > 0 && partial < BIG);
+
+        f.server.set_offline(false);
+        assert!(f.queue.retry(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert_eq!(f.server.file("/srv/big.bin").unwrap(), data);
+        assert!(f.observer.first_progress_after_start(ids[0], 1).unwrap() > 0, "retry continued at the offset");
+        assert!(!f.queue.retry(ids[0]), "completed items cannot be retried");
+    }
+
+    #[test]
+    fn changed_source_restarts_from_zero() {
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &pattern(BIG, 6))]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.pause(ids[0]));
+        f.wait_drained();
+        // Larger than the partial destination, so only the stamp tells.
+        let changed = pattern(BIG + 4096, 9);
+        f.local_file("big.bin", &changed);
+        assert!(f.queue.resume(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert_eq!(f.server.file("/srv/big.bin").unwrap(), changed);
+    }
+
+    #[test]
+    fn pause_resume_race_runs_once() {
+        let data = pattern(BIG, 8);
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("race.bin", &data)]);
+        let id = ids[0];
+        // Start while it runs, so pauses hit the running transfer, then
+        // vary the spacing to land in every phase of stop and restart.
+        f.observer.wait_progress(id);
+        for i in 0..50u64 {
+            assert!(f.queue.pause(id), "pause #{i}");
+            assert!(f.queue.resume(id), "resume #{i}");
+            std::thread::sleep(Duration::from_millis(i % 4));
+        }
+        // Drains of rounds that ended while the item was paused for a moment.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while f.observer.final_status(id).map(|s| s.0) != Some(Status::Completed) {
+            assert!(std::time::Instant::now() < deadline, "never completed: {:?}", f.observer.statuses(id));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(f.observer.final_status(id), Some((Status::Completed, None)));
+        assert_eq!(f.server.file("/srv/race.bin").unwrap(), data);
+        let statuses = f.observer.statuses(id);
+        assert_eq!(statuses.iter().filter(|s| **s == Status::Completed).count(), 1, "{statuses:?}");
+        for pair in statuses.windows(2) {
+            assert!(!(pair[0] == Status::Active && pair[1] == Status::Active), "two starts without a stop: {statuses:?}");
+        }
+        assert!(statuses.iter().filter(|s| **s == Status::Active).count() > 1, "the pauses hit the running transfer: {statuses:?}");
+        assert!(!f.queue.is_running());
+    }
+
+    #[test]
+    fn paused_items_do_not_block_drain() {
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("a.bin", &pattern(64 * 1024, 1)), f.upload("b.bin", b"b")]);
+        assert!(f.queue.pause(ids[1]));
+        let summary = f.wait_drained();
+        assert_eq!(summary.uploads_completed, 1);
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert_eq!(f.observer.final_status(ids[1]), Some((Status::Paused, None)));
+        assert!(!f.queue.is_running());
+        assert!(f.server.file("/srv/b.bin").is_none(), "a paused queued item never starts");
+    }
+
+    #[test]
+    fn pause_all_and_resume_all() {
+        let f = fixture(slow_server(), vec![], None);
+        let files: Vec<_> = (0..3).map(|i| pattern(128 * 1024, i)).collect();
+        let ids = f.queue.enqueue(files.iter().enumerate().map(|(i, d)| f.upload(&format!("{i}.bin"), d)).collect());
+        f.observer.wait_progress(ids[0]);
+        let mut paused = f.queue.pause_all();
+        paused.sort_by_key(|i| i.0);
+        assert_eq!(paused, ids);
+        f.wait_drained();
+        for id in &ids {
+            assert_eq!(f.observer.final_status(*id).map(|s| s.0), Some(Status::Paused));
+        }
+        assert!(!f.queue.is_running());
+        let mut resumed = f.queue.resume_all();
+        resumed.sort_by_key(|i| i.0);
+        assert_eq!(resumed, ids);
+        let summary = f.wait_drained();
+        assert_eq!(summary.uploads_completed, 3);
+        for (i, data) in files.iter().enumerate() {
+            assert_eq!(f.server.file(&format!("/srv/{i}.bin")).as_ref(), Some(data));
+        }
+        assert!(f.queue.pause_all().is_empty());
+        assert!(f.queue.resume_all().is_empty());
+    }
+
+    #[test]
+    fn discard_inactive_keeps_partial_files() {
+        let f = fixture(slow_server(), vec![], None);
+        let paused = f.queue.enqueue(vec![f.upload("p.bin", &pattern(BIG, 1))]);
+        f.observer.wait_progress(paused[0]);
+        assert!(f.queue.pause(paused[0]));
+        f.wait_drained();
+        let partial = f.server.file("/srv/p.bin").expect("partial file");
+
+        let active = f.queue.enqueue(vec![f.upload("a.bin", &pattern(BIG, 2))]);
+        f.observer.wait_progress(active[0]);
+        assert_eq!(f.queue.discard_inactive(), paused);
+        assert!(f.observer.events.lock().unwrap().contains(&Event::Removed(paused[0])));
+        assert!(!f.queue.resume(paused[0]), "a discarded item is gone");
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(active[0]), Some((Status::Completed, None)));
+        assert_eq!(f.server.file("/srv/p.bin"), Some(partial), "the partial file stays");
+        assert!(!f.observer.events.lock().unwrap().contains(&Event::Removed(active[0])));
+    }
+
+    #[test]
+    fn remove_rejects_active() {
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &pattern(BIG, 1)), f.upload("q.txt", b"q")]);
+        f.observer.wait_progress(ids[0]);
+        assert!(!f.queue.remove(ids[0]), "active");
+        assert!(!f.queue.remove(ids[1]), "queued");
+        assert!(f.queue.pause(ids[1]));
+        assert!(!f.queue.remove(ids[1]), "paused");
+        assert!(f.queue.cancel(ids[0]));
+        f.wait_drained();
+        assert!(f.queue.remove(ids[0]));
+        assert!(f.observer.events.lock().unwrap().contains(&Event::Removed(ids[0])));
+        assert!(!f.queue.remove(ids[0]), "already removed");
+    }
+
+    #[test]
+    fn clear_succeeded_keeps_failed() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("a.txt", b"1"), f.download("missing.txt")]);
+        f.wait_drained();
+        assert_eq!(f.queue.clear_succeeded(), vec![ids[0]]);
+        assert_eq!(f.queue.clear_finished(), vec![ids[1]]);
+        let removed: Vec<_> = f.observer.events.lock().unwrap().iter().filter_map(|e| match e {
+            Event::Removed(id) => Some(*id),
+            _ => None,
+        }).collect();
+        assert_eq!(removed, ids);
     }
 }

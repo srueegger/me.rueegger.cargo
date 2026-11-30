@@ -23,6 +23,8 @@ pub const STATUS_ACTIVE: u32 = 1;
 pub const STATUS_COMPLETED: u32 = 2;
 pub const STATUS_FAILED: u32 = 3;
 pub const STATUS_SKIPPED: u32 = 4;
+pub const STATUS_PAUSED: u32 = 5;
+pub const STATUS_CANCELLED: u32 = 6;
 
 mod imp {
     use super::*;
@@ -142,5 +144,7 @@ pub fn status_from(status: Status) -> u32 {
         Status::Completed => STATUS_COMPLETED,
         Status::Failed => STATUS_FAILED,
         Status::Skipped => STATUS_SKIPPED,
+        Status::Paused => STATUS_PAUSED,
+        Status::Cancelled => STATUS_CANCELLED,
     }
 }
