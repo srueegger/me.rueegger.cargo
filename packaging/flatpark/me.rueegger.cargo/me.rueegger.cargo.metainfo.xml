@@ -74,7 +74,7 @@
         <p>Transfers can now be paused, resumed and retried, and Cargo checks SFTP server keys.</p>
         <ul>
           <li>Pause, resume, cancel and retry every transfer, or pause and resume all at once</li>
-          <li>Resuming continues where the file stopped, also after a failure; the conflict dialog offers Resume for partial files</li>
+          <li>Resuming continues where the file stopped, also after a failure; the conflict dialog offers Resume when the destination is smaller than the source, and continues it only if it was written after the source last changed (otherwise the file is overwritten)</li>
           <li>Transfers run over their own connection, so the file lists stay usable while files are transferred</li>
           <li>SFTP: server keys are checked against Cargo's own known hosts and ~/.ssh/known_hosts; unknown keys ask for confirmation, a changed key shows a clear warning and revoked keys are refused</li>
           <li>Speed and remaining time are shown for the running transfer</li>

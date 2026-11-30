@@ -91,8 +91,14 @@ Transfers run over their own connection, which opens with the first
 transfer and closes after 60 s idle, so the file lists stay usable. Each
 transfer can be paused, resumed, cancelled and retried (also all at once);
 resuming continues at the partial file's size (FTP via REST/APPE, SFTP via
-offset), and cancelling deletes the partial file only if this transfer
-created it. The running transfer reports speed and remaining time
+offset). Cancelling deletes the partial file the transfer wrote: one it
+created, and also a file that existed before and was being overwritten
+(already damaged); then the item reports `Cancelled` with the note
+`OVERWRITTEN_FILE_REMOVED` and both frontends say so. A file the transfer
+continued (conflict answer Resume) or never wrote to stays. Paused items
+are not cancelled when quitting: like failed and cancelled ones they are
+removed and keep their partial files (`discard_inactive`, then
+`cancel_running`). The running transfer reports speed and remaining time
 (`core/src/transfer/queue.rs`).
 
 The GTK app reloads the destination panel after each completed or failed
@@ -278,9 +284,9 @@ Full release flow:
 4. Commit, push, open a pull request; CI must be green
 5. Merge to `main`, then tag and push: `git tag -a vX.Y -m "Release version X.Y" && git push origin vX.Y`
 6. Approve the `flatpak-publish` deployment on the workflow run
-7. The `macos` job has already created a draft GitHub release for the tag
-   (notes from the newest `<release>` in the metainfo) and attached the
-   macOS ZIP; review and publish it
+7. The `release-assets` job has already created a draft GitHub release for
+   the tag (notes from the newest `<release>` in the metainfo) and attached
+   the macOS ZIP and both Linux tarballs; review and publish it
 
 ### Publishing (GitHub Actions)
 
@@ -296,10 +302,27 @@ Full release flow:
 
 - **The `macos` job** (`macos-26`, newest installed Xcode for Swift 6.2, every push and pull request): installs
   xcodegen, runs the macOS tests, builds the ZIP with `scripts/mac-build.sh`
-  and keeps it as artifact `macos-arm64` for 14 days. On `v*` tags it
-  creates the draft release `vX.Y` (if missing) and uploads the ZIP with
-  `gh release upload --clobber`. It is the only job with
-  `contents: write`, and it needs no secrets.
+  and keeps it as artifact `macos-arm64` for 14 days. It has no
+  `contents: write`.
+- **The `release-assets` job** (tags `v*` only, after `test`, `build` and
+  `macos`): creates the draft release `vX.Y` (if missing) and uploads the
+  macOS ZIP and the two Linux tarballs with `gh release upload --clobber`.
+  It is the only job with `contents: write`, and it needs no secrets.
+
+### Linux tarballs (FlatPark)
+
+The `build` job also packs `Cargo-<version>-linux-<arch>.tar.xz` (x86_64
+and aarch64) from the Flatpak build and keeps it as artifact
+`linux-<arch>`. It holds `cargo/bin/cargo-app`, the translations
+(`cargo/share/locale/*/LC_MESSAGES/cargo-app.mo`), the compiled settings
+schema (`cargo/share/glib-2.0/schemas/gschemas.compiled`) and the licence
+(`cargo/share/doc/cargo/COPYING`). The FlatPark package in
+`packaging/flatpark/me.rueegger.cargo/` installs it as extra data under
+`/app/extra` and starts it through `cargo-app-wrapper`, which sets
+`CARGO_LOCALEDIR` and `GSETTINGS_SCHEMA_DIR` to that tree.
+`CARGO_LOCALEDIR` (`src/main.rs`) overrides where Cargo looks for its
+translations; without it Cargo uses the first existing directory of the
+build-time `LOCALEDIR`, `PKGDATADIR/locale` and `/app/share/locale`.
 
 The publish job runs in the GitHub environment `flatpak-publish` (required
 reviewer) and needs these secrets there:

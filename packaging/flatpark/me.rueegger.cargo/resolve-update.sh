@@ -23,7 +23,10 @@ date="$(jq -r '.published_at' <<<"$rel" | cut -c1-10)"
 url="$(jq -r '.assets[] | select(.name | test("-linux-x86_64\\.tar\\.xz$")) | .browser_download_url' <<<"$rel" | head -n1)"
 url_arm="$(jq -r '.assets[] | select(.name | test("-linux-aarch64\\.tar\\.xz$")) | .browser_download_url' <<<"$rel" | head -n1)"
 
-[ -n "$version" ] && [ -n "$url" ] || { echo "no x86_64 archive in the latest Cargo release" >&2; exit 1; }
+case "$version" in
+  ""|null) echo "no version (tag) in the latest Cargo release" >&2; exit 1 ;;
+esac
+[ -n "$url" ] || { echo "no x86_64 archive in the latest Cargo release" >&2; exit 1; }
 [ -n "$url_arm" ] || { echo "no aarch64 archive in the latest Cargo release" >&2; exit 1; }
 echo "resolved Cargo $version ($date): $url, $url_arm" >&2
 

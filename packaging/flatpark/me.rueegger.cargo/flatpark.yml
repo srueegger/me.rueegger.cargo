@@ -1,6 +1,6 @@
 id: me.rueegger.cargo
 name: Cargo
-summary: FTP, FTPS and SFTP client with two file panes
+summary: Transfer files between local and remote locations
 website: https://srueegger.github.io/me.rueegger.cargo/
 source_url: https://github.com/srueegger/me.rueegger.cargo
 build:

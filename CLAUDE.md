@@ -76,7 +76,9 @@ the ones that matter before running anything.
 - **Flatpak is the only distribution method for Linux**, repository
   `https://flatpak.rueegger.dev` (shared with Boot Mate)
 - The macOS app (alpha, ad-hoc signed, not notarized) is a ZIP attached to
-  the GitHub release by the `macos` job in the same workflow
+  the GitHub release by the `release-assets` job (tags only, after `test`,
+  `build` and `macos`; the only job with `contents: write`), together with
+  the two Linux tarballs for the FlatPark package
 - Publishing is done by GitHub Actions on a `v*` tag, gated by the
   environment `flatpak-publish` (required reviewer)
 - Never read, print or pipe the GPG signing key or SSH deploy keys in this
