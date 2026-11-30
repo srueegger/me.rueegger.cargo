@@ -85,20 +85,75 @@ pub trait ConflictResolver: Send + Sync {
     async fn resolve(&self, filename: &str) -> Option<ConflictResolution>;
 }
 
+/// Size and modification time of a file.
+type Stamp = (u64, Option<i64>);
+
+/// What a destination looked like: `None` means there was no file.
+type Fingerprint = Option<Stamp>;
+
+/// A destination an item has written to, and what tells that it is still
+/// the item's own: nobody else may have written it since.
+#[derive(Debug, Clone)]
+struct Written {
+    direction: Direction,
+    local_path: PathBuf,
+    remote_path: String,
+    /// The destination before the item's first write; `None` if unknown.
+    before: Option<Fingerprint>,
+    /// The destination when the item last stopped; `None` while it writes
+    /// or when it could not be checked.
+    after_stop: Option<Fingerprint>,
+}
+
+/// Whose content a destination holds now.
+#[derive(Debug, PartialEq)]
+enum Owner {
+    /// The item's partial file (or nothing could tell otherwise).
+    Item,
+    /// Still the file that was there before the item's first write: the
+    /// transfer failed before it wrote anything.
+    Untouched,
+    /// Changed since the item stopped: someone else wrote it.
+    Foreign,
+}
+
+impl Written {
+    /// The path written to, on the side it is written.
+    fn path(&self) -> String {
+        dest_path(self.direction, &self.local_path, &self.remote_path)
+    }
+
+    fn owner(&self, current: Fingerprint) -> Owner {
+        if self.after_stop.is_some_and(|stopped| stopped != current) {
+            Owner::Foreign
+        } else if self.before == Some(current) {
+            Owner::Untouched
+        } else {
+            Owner::Item
+        }
+    }
+}
+
+fn dest_path(direction: Direction, local_path: &std::path::Path, remote_path: &str) -> String {
+    match direction {
+        Direction::Upload => remote_path.to_string(),
+        Direction::Download => local_path.display().to_string(),
+    }
+}
+
 /// One item and what the queue keeps about it besides `info`.
 struct Entry {
     info: TransferInfo,
     /// Stops the running transfer. Replaced by a fresh one whenever the
     /// item is queued again.
     control: TransferControl,
-    /// This item has written to `target`, so it may continue or delete it.
-    wrote_destination: bool,
-    /// Local and remote path the item writes to, after the conflict check
-    /// (a rename changes it).
-    target: Option<(PathBuf, String)>,
+    /// The destination this item has written to (`wrote_destination`), at
+    /// its effective path after the conflict check (a rename changes it).
+    /// Cleared when another item writes the same path.
+    written: Option<Written>,
     /// Size and modification time of the source when the transfer started
     /// from zero. A resume continues only while the source still matches.
-    source_stamp: Option<(u64, Option<i64>)>,
+    source_stamp: Option<Stamp>,
     /// `resume` came while a requested pause had not stopped the transfer
     /// yet: queue it again instead of pausing.
     resume_after_stop: bool,
@@ -114,8 +169,7 @@ impl Entry {
         Self {
             info,
             control: TransferControl::new(),
-            wrote_destination: false,
-            target: None,
+            written: None,
             source_stamp: None,
             resume_after_stop: false,
             discard_when_stopped: false,
@@ -129,13 +183,13 @@ impl Entry {
 
     fn set_status(&mut self, status: Status) {
         self.info.status = status;
-        self.info.partial = self.wrote_destination && status != Status::Completed;
+        self.info.partial = self.written.is_some() && status != Status::Completed;
     }
 
-    /// Forget the destination after it was deleted.
+    /// The destination is no longer this item's (deleted, or written by
+    /// someone else).
     fn forget_destination(&mut self) {
-        self.wrote_destination = false;
-        self.target = None;
+        self.written = None;
         self.source_stamp = None;
         self.info.partial = false;
     }
@@ -153,6 +207,9 @@ struct State {
     round: QueueSummary,
     /// Closes the transfer connection after a round; a new round aborts it.
     idle_timer: Option<tokio::task::AbortHandle>,
+    /// Partial files of cancelled items being deleted. A transfer to the
+    /// same path waits until they are gone.
+    cleaning: Vec<Written>,
 }
 
 impl State {
@@ -162,6 +219,10 @@ impl State {
 
     fn entry(&mut self, id: TransferId) -> Option<&mut Entry> {
         self.items.iter_mut().find(|e| e.info.id == id)
+    }
+
+    fn is_cleaning(&self, direction: Direction, path: &str) -> bool {
+        self.cleaning.iter().any(|w| w.direction == direction && w.path() == path)
     }
 }
 
@@ -190,6 +251,8 @@ pub struct TransferQueue {
     observer: Arc<dyn TransferObserver>,
     resolver: Arc<dyn ConflictResolver>,
     state: Mutex<State>,
+    /// Woken whenever a cleanup in `State::cleaning` ended.
+    cleanup_done: tokio::sync::Notify,
     /// Where the queue's tasks run: the runtime it was created on, else the
     /// core's own.
     rt: tokio::runtime::Handle,
@@ -208,6 +271,7 @@ impl TransferQueue {
             observer,
             resolver,
             state: Mutex::new(State::default()),
+            cleanup_done: tokio::sync::Notify::new(),
             rt: tokio::runtime::Handle::try_current().unwrap_or_else(|_| runtime().handle().clone()),
         })
     }
@@ -348,12 +412,14 @@ impl TransferQueue {
         match entry.status() {
             Status::Queued | Status::Paused => {
                 entry.set_status(Status::Cancelled);
-                let clean_up = entry.wrote_destination;
-                entry.cleaning = clean_up;
+                // A snapshot: the delete goes on if the item is removed.
+                let written = entry.written.clone();
+                entry.cleaning = written.is_some();
                 self.observer.status_changed(id, Status::Cancelled, None);
-                if clean_up {
+                if let Some(written) = written {
+                    state.cleaning.push(written.clone());
                     let queue = self.clone();
-                    self.rt.spawn(async move { queue.clean_up_cancelled(id).await });
+                    self.rt.spawn(async move { queue.clean_up_cancelled(id, written).await });
                 }
                 self.drain_if_done(&mut state);
                 true
@@ -493,9 +559,15 @@ impl TransferQueue {
                 // transfer may have stopped for.
                 Err(ProtocolError::Interrupted(_)) => match control.requested() {
                     Some(Interruption::Cancel) => Outcome::Done(Status::Cancelled, self.delete_partial(id).await),
-                    _ => Outcome::Paused,
+                    _ => {
+                        self.record_stop(id).await;
+                        Outcome::Paused
+                    }
                 },
-                Err(e) => Outcome::Done(Status::Failed, Some(e.to_string())),
+                Err(e) => {
+                    self.record_stop(id).await;
+                    Outcome::Done(Status::Failed, Some(e.to_string()))
+                }
             };
             self.finish(id, &request, outcome);
         }
@@ -557,42 +629,67 @@ impl TransferQueue {
         }
     }
 
-    /// Delete the partial file of a cancelled item that was not running.
-    async fn clean_up_cancelled(self: Arc<Self>, id: TransferId) {
-        let error = self.delete_partial(id).await;
-        let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.entry(id) {
-            entry.cleaning = false;
-            if error.is_some() && entry.status() == Status::Cancelled {
-                self.observer.status_changed(id, Status::Cancelled, error);
+    /// Remember what the destination looks like now that the item stopped
+    /// writing, so a later resume or cancel can tell whether someone else
+    /// wrote it. Uses the transfer connection only if it is still open; a
+    /// remote destination that cannot be checked stays unknown (then only
+    /// a write by another item of this queue takes the file away).
+    async fn record_stop(&self, id: TransferId) {
+        let written = {
+            let mut state = self.state.lock().unwrap();
+            let Some(written) = state.entry(id).and_then(|e| e.written.clone()) else { return };
+            // Stopped before writing this time: the last stop still tells.
+            if written.after_stop.is_some() {
+                return;
+            }
+            written
+        };
+        let conn = self.transfer_conn.lock().await.clone().filter(|c| c.is_connected());
+        let now = match (written.direction, conn) {
+            (Direction::Download, _) => Some(local_fingerprint(&written.local_path)),
+            (Direction::Upload, Some(conn)) => remote_fingerprint(&conn, &written.remote_path).await.ok(),
+            (Direction::Upload, None) => None,
+        };
+        if let Some(entry) = self.state.lock().unwrap().entry(id) {
+            if let Some(written) = entry.written.as_mut() {
+                written.after_stop = now;
             }
         }
+    }
+
+    /// Delete the partial file of a cancelled item that was not running.
+    /// `written` is the item's destination when it was cancelled.
+    async fn clean_up_cancelled(self: Arc<Self>, id: TransferId, written: Written) {
+        let result = self.delete_written(&written).await;
+        let mut state = self.state.lock().unwrap();
+        if let Some(index) = state.cleaning.iter().position(|w| w.direction == written.direction && w.path() == written.path()) {
+            state.cleaning.remove(index);
+        }
+        if let Some(entry) = state.entry(id) {
+            entry.cleaning = false;
+            match &result {
+                Ok(()) => entry.forget_destination(),
+                Err(error) if entry.status() == Status::Cancelled => {
+                    self.observer.status_changed(id, Status::Cancelled, Some(error.clone()));
+                }
+                Err(_) => {}
+            }
+        }
+        self.cleanup_done.notify_waiters();
         // Deleting a remote file may have opened the transfer connection.
         if !state.running {
             self.arm_idle_timer(&mut state);
         }
     }
 
-    /// Delete the destination the item wrote to. `None` when it is gone
-    /// (or was never written), else the error.
+    /// Delete the destination the running item wrote to. `None` when it is
+    /// gone or not the item's, else the error.
     async fn delete_partial(&self, id: TransferId) -> Option<String> {
-        let (direction, target) = {
+        let written = {
             let mut state = self.state.lock().unwrap();
-            let entry = state.entry(id)?;
-            if !entry.wrote_destination {
-                return None;
-            }
-            (entry.info.request.direction, entry.target.clone()?)
+            state.entry(id)?.written.clone()?
         };
-        let (local_path, remote_path) = target;
-        let result = match direction {
-            Direction::Download => match std::fs::remove_file(&local_path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e.to_string()),
-            },
-            Direction::Upload => self.delete_remote(&remote_path).await.map_err(|e| e.to_string()),
-        };
+        let result = self.delete_written(&written).await;
         if result.is_ok() {
             if let Some(entry) = self.state.lock().unwrap().entry(id) {
                 entry.forget_destination();
@@ -601,15 +698,64 @@ impl TransferQueue {
         result.err()
     }
 
-    /// Delete a remote file over the transfer connection. A file that is
-    /// already gone counts as deleted.
-    async fn delete_remote(&self, path: &str) -> Result<(), ProtocolError> {
+    /// Delete `written` if it still holds the item's own partial file. A
+    /// file someone else wrote, or the untouched file that was there
+    /// before, stays. `Ok` means nothing of the item's is left there.
+    async fn delete_written(&self, written: &Written) -> Result<(), String> {
+        match written.direction {
+            Direction::Download => {
+                let current = local_fingerprint(&written.local_path);
+                if current.is_none() || written.owner(current) != Owner::Item {
+                    return Ok(());
+                }
+                match std::fs::remove_file(&written.local_path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            Direction::Upload => self.delete_remote(written).await.map_err(|e| e.to_string()),
+        }
+    }
+
+    /// `delete_written` for an upload, over the transfer connection. A
+    /// file that is already gone counts as deleted.
+    async fn delete_remote(&self, written: &Written) -> Result<(), ProtocolError> {
+        let path = &written.remote_path;
         let conn = self.transfer_connection().await?;
+        let current = match remote_fingerprint(&conn, path).await {
+            Ok(current) => current,
+            Err(e) => {
+                self.note_failure(&conn, &e).await;
+                return Err(e);
+            }
+        };
+        if current.is_none() || written.owner(current) != Owner::Item {
+            return Ok(());
+        }
         let Err(error) = conn.delete(path).await else { return Ok(()) };
         self.note_failure(&conn, &error).await;
-        match conn.list_dir(remote_parent(path)).await {
-            Ok(entries) if remote_file_exists(&entries, remote_name(path)).is_none() => Ok(()),
+        match remote_fingerprint(&conn, path).await {
+            Ok(None) => Ok(()),
             _ => Err(error),
+        }
+    }
+
+    /// Wait until no cancelled item's partial file at one of `paths` is
+    /// being deleted.
+    async fn wait_for_cleanup(&self, direction: Direction, paths: &[String]) {
+        loop {
+            let notified = self.cleanup_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let blocked = {
+                let state = self.state.lock().unwrap();
+                paths.iter().any(|p| state.is_cleaning(direction, p))
+            };
+            if !blocked {
+                return;
+            }
+            notified.await;
         }
     }
 
@@ -685,41 +831,63 @@ impl TransferQueue {
             return Err(ProtocolError::Interrupted(interruption));
         }
         let conn = self.transfer_connection().await?;
-        let resumed = {
-            let mut state = self.state.lock().unwrap();
-            state
-                .entry(id)
-                .filter(|e| e.wrote_destination)
-                .map(|e| (e.target.clone(), e.source_stamp))
-        };
-        let prepared = match resumed {
-            Some((target, stamp)) => self.prepare_resume(&conn, request, target, stamp).await,
-            None => self.prepare_fresh(&conn, request).await,
-        };
-        let (local_path, remote_path, offset, stamp) = match prepared {
-            Ok(Some(prepared)) => prepared,
-            Ok(None) => return Ok(false),
-            Err(e) => {
-                self.note_failure(&conn, &e).await;
-                return Err(e);
-            }
-        };
+        let direction = request.direction;
+        let prepared = loop {
+            let (written, started) = {
+                let mut state = self.state.lock().unwrap();
+                state.entry(id).map(|e| (e.written.clone(), e.source_stamp)).unwrap_or_default()
+            };
+            // A cancelled item may still be deleting its partial file here.
+            let mut paths = vec![dest_path(direction, &request.local_path, &request.remote_path)];
+            paths.extend(written.as_ref().map(Written::path));
+            self.wait_for_cleanup(direction, &paths).await;
 
-        {
+            let prepared = match written {
+                Some(written) => self.prepare_resume(&conn, id, request, written, started).await,
+                None => self.prepare_fresh(&conn, request).await,
+            };
+            let prepared = match prepared {
+                Ok(Some(prepared)) => prepared,
+                Ok(None) => return Ok(false),
+                Err(e) => {
+                    self.note_failure(&conn, &e).await;
+                    return Err(e);
+                }
+            };
+
             // Checked under the lock that records the write, so a pause
             // before this point never touches the destination.
             let mut state = self.state.lock().unwrap();
             if let Some(interruption) = control.requested() {
                 return Err(ProtocolError::Interrupted(interruption));
             }
-            if let Some(entry) = state.entry(id) {
-                entry.wrote_destination = true;
-                entry.target = Some((local_path.clone(), remote_path.clone()));
-                if offset == 0 {
-                    entry.source_stamp = stamp;
+            let path = dest_path(direction, &prepared.local_path, &prepared.remote_path);
+            if state.is_cleaning(direction, &path) {
+                // A cleanup for the (renamed) target started meanwhile.
+                drop(state);
+                continue;
+            }
+            // From now on the file is this item's: no other item may
+            // continue or delete it.
+            for other in state.items.iter_mut().filter(|e| e.info.id != id) {
+                if other.written.as_ref().is_some_and(|w| w.direction == direction && w.path() == path) {
+                    other.forget_destination();
                 }
             }
-        }
+            if let Some(entry) = state.entry(id) {
+                entry.written = Some(Written {
+                    direction,
+                    local_path: prepared.local_path.clone(),
+                    remote_path: prepared.remote_path.clone(),
+                    before: prepared.before,
+                    after_stop: None,
+                });
+                if prepared.offset == 0 {
+                    entry.source_stamp = prepared.stamp;
+                }
+            }
+            break prepared;
+        };
 
         let (tx, rx) = async_channel::unbounded::<TransferProgress>();
         let observer = self.observer.clone();
@@ -728,7 +896,8 @@ impl TransferQueue {
                 observer.progress(id, p.bytes_transferred, p.total_bytes);
             }
         });
-        let result = match request.direction {
+        let Prepared { local_path, remote_path, offset, .. } = prepared;
+        let result = match direction {
             Direction::Upload => conn.upload(&local_path, &remote_path, offset, Some(tx), control.clone()).await,
             Direction::Download => conn.download(&remote_path, &local_path, offset, Some(tx), control.clone()).await,
         };
@@ -741,12 +910,17 @@ impl TransferQueue {
     }
 
     /// First start: ask about an existing destination. `None` = skip.
-    /// Returns local path, remote path, offset (0) and the source stamp.
     async fn prepare_fresh(&self, conn: &ConnectionHandle, request: &TransferRequest) -> Result<Option<Prepared>, ProtocolError> {
         let mut local_path = request.local_path.clone();
         let mut remote_path = request.remote_path.clone();
         let existing = self.existing_destination(conn, request).await?;
         let stamp = self.source_info(conn, request).await;
+        // What the destination is before the first write.
+        let mut before = match existing {
+            None => Some(None),
+            Some((Some(size), modified)) => Some(Some((size, modified))),
+            Some((None, _)) => None,
+        };
         if let Some((dest_size, dest_modified)) = existing {
             let remembered = self.state.lock().unwrap().policy;
             let action = match remembered {
@@ -762,50 +936,71 @@ impl TransferQueue {
                 },
             };
             let (source_size, source_modified) = stamp.unwrap_or((0, None));
-            let dest = match request.direction {
-                Direction::Upload => remote_path.clone(),
-                Direction::Download => local_path.display().to_string(),
-            };
+            let dest = dest_path(request.direction, &local_path, &remote_path);
             let (proceed, new_dest) =
                 should_transfer(action, source_size, source_modified, dest_size, dest_modified, &dest);
             if !proceed {
                 return Ok(None);
+            }
+            if new_dest != dest {
+                // A free name: nothing is there yet.
+                before = Some(None);
             }
             match request.direction {
                 Direction::Upload => remote_path = new_dest,
                 Direction::Download => local_path = PathBuf::from(new_dest),
             }
         }
-        Ok(Some((local_path, remote_path, 0, stamp)))
+        Ok(Some(Prepared { local_path, remote_path, offset: 0, stamp, before }))
     }
 
     /// Restart of an item that wrote its destination: continue at the
     /// destination's size, or start over when the destination is missing,
-    /// not smaller than the source, or the source changed since the start.
+    /// not smaller than the source, or the source changed since the start
+    /// (`started`). A destination someone else wrote since the item stopped
+    /// is not the item's any more: then it starts like a new item, with the
+    /// conflict check. One the item never got to write is overwritten.
     async fn prepare_resume(
         &self,
         conn: &ConnectionHandle,
+        id: TransferId,
         request: &TransferRequest,
-        target: Option<(PathBuf, String)>,
-        started: Option<(u64, Option<i64>)>,
+        written: Written,
+        started: Option<Stamp>,
     ) -> Result<Option<Prepared>, ProtocolError> {
-        let (local_path, remote_path) =
-            target.unwrap_or_else(|| (request.local_path.clone(), request.remote_path.clone()));
-        let dest_size = match request.direction {
-            Direction::Download => std::fs::metadata(&local_path).ok().filter(|m| m.is_file()).map(|m| m.len()),
-            Direction::Upload => match conn.list_dir(remote_parent(&remote_path)).await {
-                Ok(entries) => remote_file_exists(&entries, remote_name(&remote_path)).map(|e| e.size),
+        let current = match request.direction {
+            Direction::Download => Some(local_fingerprint(&written.local_path)),
+            Direction::Upload => match remote_fingerprint(conn, &written.remote_path).await {
+                Ok(current) => Some(current),
                 Err(e) if is_connection_error(&e) => return Err(e),
-                // Unknown size: start over rather than guess.
+                // Unknown: start over rather than guess.
                 Err(_) => None,
             },
         };
         let stamp = self.source_info(conn, request).await;
-        let offset = match (dest_size, stamp, started) {
-            (Some(dest), Some(now), Some(then)) if now == then && dest < now.0 => dest,
-            _ => 0,
+        let offset = match current {
+            None => 0,
+            Some(current) => match written.owner(current) {
+                Owner::Foreign => {
+                    if let Some(entry) = self.state.lock().unwrap().entry(id) {
+                        entry.forget_destination();
+                    }
+                    return self.prepare_fresh(conn, request).await;
+                }
+                Owner::Untouched => 0,
+                Owner::Item => match (current, stamp, started) {
+                    (Some((dest, _)), Some(now), Some(then)) if now == then && dest < now.0 => dest,
+                    _ => 0,
+                },
+            },
         };
-        Ok(Some((local_path, remote_path, offset, stamp)))
+        Ok(Some(Prepared {
+            local_path: written.local_path,
+            remote_path: written.remote_path,
+            offset,
+            stamp,
+            before: written.before,
+        }))
     }
 
     /// Size and modification time of the destination if it exists. A
@@ -840,7 +1035,7 @@ impl TransferQueue {
     }
 
     /// Size and modification time of the source, `None` if unknown.
-    async fn source_info(&self, conn: &ConnectionHandle, request: &TransferRequest) -> Option<(u64, Option<i64>)> {
+    async fn source_info(&self, conn: &ConnectionHandle, request: &TransferRequest) -> Option<Stamp> {
         match request.direction {
             Direction::Upload => local_file_info(&request.local_path),
             Direction::Download => match conn.list_dir(remote_parent(&request.remote_path)).await {
@@ -851,9 +1046,31 @@ impl TransferQueue {
     }
 }
 
-/// Local path, remote path, offset and source stamp of a transfer about to
-/// start.
-type Prepared = (PathBuf, String, u64, Option<(u64, Option<i64>)>);
+/// A transfer about to start.
+struct Prepared {
+    local_path: PathBuf,
+    remote_path: String,
+    offset: u64,
+    /// The source now.
+    stamp: Option<Stamp>,
+    /// The destination before the item's first write (see `Written`).
+    before: Option<Fingerprint>,
+}
+
+/// A local destination's fingerprint.
+fn local_fingerprint(path: &std::path::Path) -> Fingerprint {
+    if path.is_file() {
+        local_file_info(path)
+    } else {
+        None
+    }
+}
+
+/// A remote destination's fingerprint, from its folder's listing.
+async fn remote_fingerprint(conn: &ConnectionHandle, path: &str) -> Result<Fingerprint, ProtocolError> {
+    let entries = conn.list_dir(remote_parent(path)).await?;
+    Ok(remote_file_exists(&entries, remote_name(path)).map(|e| (e.size, e.modified)))
+}
 
 /// Errors after which a connection is certainly unusable.
 fn is_connection_error(error: &ProtocolError) -> bool {
@@ -1707,5 +1924,85 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(removed, ids);
+    }
+
+    /// Wait until no cancelled item's partial file is being deleted.
+    fn wait_cleaned(f: &Fixture) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while f.queue.state.lock().unwrap().items.iter().any(|e| e.cleaning) {
+            assert!(std::time::Instant::now() < deadline, "cleanup did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn cancel_does_not_delete_file_written_by_other_item() {
+        let data = pattern(BIG, 3);
+        let f = fixture(slow_server().with_file("/srv/x.bin", &data, 1), vec![answer(ConflictAction::Overwrite, false)], None);
+        let a = f.queue.enqueue(vec![f.download("x.bin")]);
+        f.observer.wait_progress(a[0]);
+        assert!(f.queue.pause(a[0]));
+        f.wait_resting();
+        // The same file again: it overwrites A's partial file and completes.
+        let b = f.queue.enqueue(vec![f.download("x.bin")]);
+        f.observer.wait_for("b completed", |events| events.iter().any(|e| matches!(e, Event::Status(i, Status::Completed, _) if *i == b[0])));
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1);
+        assert!(f.queue.cancel(a[0]));
+        f.wait_drained();
+        wait_cleaned(&f);
+        assert!(std::fs::read(f.local.join("x.bin")).unwrap() == data, "B's file is intact");
+    }
+
+    #[test]
+    fn resume_after_foreign_write_restarts_fresh() {
+        let f = fixture(slow_server(), vec![answer(ConflictAction::Skip, false)], None);
+        let ids = f.queue.enqueue(vec![f.upload("p.bin", &pattern(BIG, 4))]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.pause(ids[0]));
+        f.wait_resting();
+        // Someone replaces the partial file meanwhile.
+        let _ = f.server.clone().with_file("/srv/p.bin", b"foreign", 5);
+        assert!(f.queue.resume(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1, "asked like a first start");
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Skipped, None)));
+        assert_eq!(f.server.file("/srv/p.bin").as_deref(), Some(&b"foreign"[..]));
+    }
+
+    #[test]
+    fn retry_after_failure_before_write_starts_from_zero() {
+        let data = pattern(64 * 1024, 5);
+        let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/d.bin", &data, 1), vec![answer(ConflictAction::Overwrite, false)], None);
+        let old = f.local_file("d.bin", b"LOCALOLD");
+        f.server.fail_next_transfer();
+        let ids = f.queue.enqueue(vec![f.download("d.bin")]);
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Failed));
+        assert_eq!(std::fs::read(&old).unwrap(), b"LOCALOLD", "nothing was written");
+        assert!(f.queue.retry(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert!(std::fs::read(&old).unwrap() == data, "started over instead of appending");
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1, "the first answer still holds");
+    }
+
+    #[test]
+    fn new_transfer_waits_for_cleanup_of_same_path() {
+        let server = slow_server();
+        server.set_delete_delay(Duration::from_millis(300));
+        let f = fixture(server, vec![answer(ConflictAction::Overwrite, false)], None);
+        let a = f.queue.enqueue(vec![f.upload("p.bin", &pattern(BIG, 6))]);
+        f.observer.wait_progress(a[0]);
+        assert!(f.queue.pause(a[0]));
+        f.wait_resting();
+        assert!(f.queue.cancel(a[0]));
+        assert!(!f.queue.retry(a[0]), "no retry while its partial file is deleted");
+        f.wait_drained(); // the cancel ended the round
+        // A new item to the same path must not be deleted by A's cleanup.
+        let b = f.queue.enqueue(vec![f.upload("p.bin", b"fresh")]);
+        f.wait_drained();
+        wait_cleaned(&f);
+        assert_eq!(f.observer.final_status(b[0]), Some((Status::Completed, None)));
+        assert_eq!(f.server.file("/srv/p.bin").as_deref(), Some(&b"fresh"[..]));
     }
 }

@@ -36,6 +36,9 @@ struct State {
     offline: bool,
     listing_fails: bool,
     chunk_delay: Option<Duration>,
+    /// Transfers that still fail before touching any file.
+    failing_transfers: usize,
+    delete_delay: Option<Duration>,
     connects: usize,
     /// Handles get ascending ids; those below `dropped_below` lost their
     /// connection without knowing it (`drop_connections`).
@@ -159,6 +162,26 @@ impl MemoryProtocol {
         self.state.lock().unwrap().chunk_delay = Some(delay);
     }
 
+    /// The next transfer (upload or download) fails before it opens or
+    /// writes anything, like a refused STOR or a failed SFTP open.
+    pub fn fail_next_transfer(&self) {
+        self.state.lock().unwrap().failing_transfers += 1;
+    }
+
+    /// Deleting a file waits this long first.
+    pub fn set_delete_delay(&self, delay: Duration) {
+        self.state.lock().unwrap().delete_delay = Some(delay);
+    }
+
+    fn injected_failure(&self) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.failing_transfers > 0 {
+            state.failing_transfers -= 1;
+            return Err(ProtocolError::TransferFailed("injected failure before writing".into()));
+        }
+        Ok(())
+    }
+
     fn chunk_delay(&self) -> Option<Duration> {
         self.state.lock().unwrap().chunk_delay
     }
@@ -280,6 +303,7 @@ impl Protocol for MemoryProtocol {
         use std::io::{Seek, SeekFrom, Write};
 
         let failed = |e: std::io::Error| ProtocolError::TransferFailed(e.to_string());
+        self.injected_failure()?;
         let data = match self.online()?.nodes.get(remote_path) {
             Some(Node::File { data, .. }) => data.clone(),
             _ => return Err(ProtocolError::TransferFailed(format!("no such file: {remote_path}"))),
@@ -316,6 +340,7 @@ impl Protocol for MemoryProtocol {
         progress: Option<ProgressSender>,
         control: &TransferControl,
     ) -> Result<()> {
+        self.injected_failure()?;
         let data = std::fs::read(local_path).map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
         if offset > data.len() as u64 {
             return Err(ProtocolError::TransferFailed(format!(
@@ -370,6 +395,10 @@ impl Protocol for MemoryProtocol {
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
+        let delay = self.state.lock().unwrap().delete_delay;
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         let mut state = self.online()?;
         match state.nodes.get(path) {
             Some(Node::File { .. }) => { state.nodes.remove(path); Ok(()) }
