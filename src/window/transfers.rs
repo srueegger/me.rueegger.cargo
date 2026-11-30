@@ -428,7 +428,8 @@ impl TransferRow {
         };
         self.status.set_tooltip_text(tooltip.as_deref());
         for (action, button) in &self.buttons {
-            button.set_visible(action.applies_to(status));
+            let offered = action.applies_to(status) && !(item.detached() && action == &RowAction::Pause);
+            button.set_visible(offered);
         }
     }
 }

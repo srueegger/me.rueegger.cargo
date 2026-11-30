@@ -110,6 +110,12 @@ pub fn queue_header_action(statuses: &[Status]) -> HeaderAction {
     }
 }
 
+/// A row of a closed connection's queue in `status` is removed: it would
+/// only go on by connecting again to a server the user left.
+pub fn leaves_detached_queue(status: Status) -> bool {
+    matches!(status, Status::Paused | Status::Failed | Status::Cancelled)
+}
+
 /// Remaining time of a transfer: "12 s left", "3 min left", "1 h 5 min left".
 pub fn format_remaining(secs: u64) -> String {
     if secs < 60 {
@@ -209,6 +215,11 @@ impl GtkTransferQueue {
         let Some((tag, core)) = self.current.borrow_mut().take() else { return };
         let gone = core.discard_inactive();
         self.remove_rows(&gone);
+        // The rest runs to its end; pausing it would leave a row that
+        // could only go on by connecting again to the server just left.
+        for (item, _) in self.items.borrow().values().filter(|(_, t)| *t == tag) {
+            item.set_detached(true);
+        }
         self.forget_if_done(tag);
         self.update_hold(tag);
         self.changed();
@@ -241,9 +252,23 @@ impl GtkTransferQueue {
         self.cores.borrow().values().any(|core| core.is_running())
     }
 
-    /// Statuses of all rows, for the header button.
+    /// Statuses of the current connection's rows, for the header button.
     pub fn statuses(&self) -> Vec<Status> {
-        self.items.borrow().values().map(|(item, _)| item.core_status()).collect()
+        let Some(tag) = self.current_tag() else { return Vec::new() };
+        self.items
+            .borrow()
+            .values()
+            .filter(|(_, t)| *t == tag)
+            .map(|(item, _)| item.core_status())
+            .collect()
+    }
+
+    fn current_tag(&self) -> Option<QueueTag> {
+        self.current.borrow().as_ref().map(|(tag, _)| *tag)
+    }
+
+    fn current_core(&self) -> Option<Arc<TransferQueue>> {
+        self.current.borrow().as_ref().map(|(_, core)| core.clone())
     }
 
     /// Run `action` on the core queue that owns `id`.
@@ -282,14 +307,16 @@ impl GtkTransferQueue {
         self.cores.borrow().values().cloned().collect()
     }
 
+    /// Pause the current connection's transfers. Those of closed
+    /// connections run to their end.
     pub fn pause_all(&self) {
-        for core in self.all_cores() {
+        if let Some(core) = self.current_core() {
             core.pause_all();
         }
     }
 
     pub fn resume_all(&self) {
-        for core in self.all_cores() {
+        if let Some(core) = self.current_core() {
             core.resume_all();
         }
     }
@@ -357,6 +384,7 @@ impl GtkTransferQueue {
         match event {
             QueueEvent::Added(info) => {
                 let item = TransferItem::new(info.id, &info.request);
+                item.set_detached(self.current_tag() != Some(tag));
                 self.store.append(&item);
                 self.items.borrow_mut().insert(info.id, (item, tag));
                 self.update_hold(tag);
@@ -376,6 +404,16 @@ impl GtkTransferQueue {
                     (window, status)
                 {
                     window.reload_after_transfer(item.direction());
+                }
+                // A row of a closed connection that stopped without
+                // finishing goes, as on the disconnect itself.
+                if self.current_tag() != Some(tag) && leaves_detached_queue(status) {
+                    let core = self.cores.borrow().get(&tag).cloned();
+                    if let Some(core) = core {
+                        let gone = core.discard_inactive();
+                        self.remove_rows(&gone);
+                    }
+                    self.forget_if_done(tag);
                 }
                 self.update_hold(tag);
                 self.changed();
@@ -490,6 +528,17 @@ mod tests {
         assert_eq!(format_remaining(3600), "1 h 0 min left");
         assert_eq!(format_remaining(3600 + 5 * 60 + 59), "1 h 5 min left");
         assert_eq!(format_remaining(26 * 3600), "26 h 0 min left");
+    }
+
+    #[test]
+    fn detached_rows_go_once_they_stop_unfinished() {
+        use Status::*;
+        for status in [Paused, Failed, Cancelled] {
+            assert!(leaves_detached_queue(status), "{status:?}");
+        }
+        for status in [Queued, Active, Completed, Skipped] {
+            assert!(!leaves_detached_queue(status), "{status:?}");
+        }
     }
 
     #[test]

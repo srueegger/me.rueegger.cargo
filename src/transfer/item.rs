@@ -68,6 +68,11 @@ mod imp {
 
         #[property(get, set)]
         error_message: RefCell<String>,
+
+        /// The row belongs to a closed connection: it can be cancelled
+        /// but not paused.
+        #[property(get, set)]
+        detached: Cell<bool>,
     }
 
     #[glib::object_subclass]

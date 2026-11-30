@@ -738,8 +738,8 @@ msgid ""
 "Cargo has not connected to this server before. Trust it only if the "
 "fingerprint matches the one of your server."
 msgstr ""
-"Cargo war noch nie mit diesem Server verbunden. Vertraue ihm nur, wenn der "
-"Fingerabdruck mit dem deines Servers übereinstimmt."
+"Cargo war noch nie mit diesem Server verbunden. Vertrauen Sie ihm nur, wenn "
+"der Fingerabdruck mit dem Ihres Servers übereinstimmt."
 
 #: src/dialogs/host_key_dialog.rs
 msgid "Trust"
@@ -754,8 +754,8 @@ msgid ""
 "Someone could be intercepting the connection. Only trust the new key if you "
 "know that the server was set up again."
 msgstr ""
-"Jemand könnte die Verbindung abfangen. Vertraue dem neuen Schlüssel nur, "
-"wenn du weisst, dass der Server neu eingerichtet wurde."
+"Jemand könnte die Verbindung abfangen. Vertrauen Sie dem neuen Schlüssel "
+"nur, wenn Sie wissen, dass der Server neu eingerichtet wurde."
 
 #: src/dialogs/host_key_dialog.rs
 msgid "Trust New Key"

@@ -114,7 +114,9 @@ async fn ask(window: &gtk::Widget, question: &Question) -> bool {
         dialog.add_response("cancel", &gettext("Cancel"));
         dialog.add_response("trust", &gettext("Trust"));
         dialog.set_response_appearance("trust", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("trust"));
+        // Not Enter: the dialog follows an Enter in the connect flow, and
+        // trusting must not happen without reading the fingerprint.
+        dialog.set_default_response(Some("cancel"));
         dialog
     };
     dialog.set_close_response("cancel");
