@@ -10,6 +10,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cargo_core::connection::{runtime, ConnectionHandle};
 use cargo_core::host_keys::{HostKey, HostKeyStatus, HostKeyVerifier};
@@ -30,7 +31,25 @@ pub trait FfiHostKeyVerifier: Send + Sync {
     async fn verify(&self, host: String, port: u16, key_type: String, fingerprint: String, changed: bool) -> bool;
 }
 
-pub(crate) struct HostKeyBridge(pub(crate) Arc<dyn FfiHostKeyVerifier>);
+/// How long the user may take to answer a host key question. Matches
+/// OpenSSH's default `LoginGraceTime`: the server drops the handshake after
+/// that anyway. The answer then is "do not trust".
+pub(crate) const HOST_KEY_ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(crate) struct HostKeyBridge {
+    verifier: Arc<dyn FfiHostKeyVerifier>,
+    timeout: Duration,
+}
+
+impl HostKeyBridge {
+    pub(crate) fn new(verifier: Arc<dyn FfiHostKeyVerifier>) -> Self {
+        Self::with_timeout(verifier, HOST_KEY_ANSWER_TIMEOUT)
+    }
+
+    pub(crate) fn with_timeout(verifier: Arc<dyn FfiHostKeyVerifier>, timeout: Duration) -> Self {
+        Self { verifier, timeout }
+    }
+}
 
 #[async_trait::async_trait]
 impl HostKeyVerifier for HostKeyBridge {
@@ -42,9 +61,16 @@ impl HostKeyVerifier for HostKeyBridge {
             // without asking; never trust either here.
             HostKeyStatus::Known | HostKeyStatus::Revoked => return status == HostKeyStatus::Known,
         };
-        self.0
-            .verify(host.to_string(), port, key.key_type.clone(), key.fingerprint.clone(), changed)
-            .await
+        // Fail closed: no answer in time, a panic or a dropped callback
+        // (the task ends with a `JoinError`) all mean "do not trust". The
+        // foreign call runs in its own task, so a panic is contained there.
+        let verifier = self.verifier.clone();
+        let (host, key_type, fingerprint) = (host.to_string(), key.key_type.clone(), key.fingerprint.clone());
+        let timeout = self.timeout;
+        let task = runtime().spawn(async move {
+            tokio::time::timeout(timeout, verifier.verify(host, port, key_type, fingerprint, changed)).await
+        });
+        matches!(task.await, Ok(Ok(true)))
     }
 }
 
@@ -77,7 +103,7 @@ impl FfiConnection {
         verifier: Arc<dyn FfiHostKeyVerifier>,
     ) -> Result<Arc<Self>, FfiError> {
         let config = SiteProfile::from(site).to_connection_config(secret);
-        let handle = ConnectionHandle::connect(config, Arc::new(HostKeyBridge(verifier))).await?;
+        let handle = ConnectionHandle::connect(config, Arc::new(HostKeyBridge::new(verifier))).await?;
         Ok(Arc::new(Self { handle: Arc::new(handle) }))
     }
 

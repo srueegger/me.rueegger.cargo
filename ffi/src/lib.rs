@@ -333,7 +333,7 @@ mod tests {
     fn ffi_host_key_verifier_bridge() {
         use cargo_core::host_keys::{HostKey, HostKeyStatus, HostKeyVerifier};
         let fake = Arc::new(FakeVerifier { calls: Mutex::new(Vec::new()), answer: true });
-        let bridge = connection::HostKeyBridge(fake.clone());
+        let bridge = connection::HostKeyBridge::new(fake.clone());
         let key = HostKey { key_type: "ssh-ed25519".into(), fingerprint: "SHA256:abc".into() };
         cargo_core::connection::runtime().block_on(async {
             assert!(bridge.verify("example.org", 22, &key, HostKeyStatus::Changed).await);
@@ -344,6 +344,47 @@ mod tests {
         });
         let k = |port, changed| ("example.org".to_string(), port, "ssh-ed25519".to_string(), "SHA256:abc".to_string(), changed);
         assert_eq!(*fake.calls.lock().unwrap(), vec![k(22, true), k(2222, false)]);
+    }
+
+    struct StuckVerifier;
+
+    #[async_trait::async_trait]
+    impl FfiHostKeyVerifier for StuckVerifier {
+        async fn verify(&self, _: String, _: u16, _: String, _: String, _: bool) -> bool {
+            std::future::pending().await
+        }
+    }
+
+    struct PanickingVerifier;
+
+    #[async_trait::async_trait]
+    impl FfiHostKeyVerifier for PanickingVerifier {
+        async fn verify(&self, _: String, _: u16, _: String, _: String, _: bool) -> bool {
+            panic!("foreign callback failed");
+        }
+    }
+
+    fn ask(bridge: &connection::HostKeyBridge) -> bool {
+        use cargo_core::host_keys::{HostKey, HostKeyStatus, HostKeyVerifier};
+        let key = HostKey { key_type: "ssh-ed25519".into(), fingerprint: "SHA256:abc".into() };
+        // The outer timeout only keeps a broken bridge from hanging the test run.
+        cargo_core::connection::runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), bridge.verify("h", 22, &key, HostKeyStatus::Unknown))
+                .await
+                .expect("bridge must answer by itself")
+        })
+    }
+
+    #[test]
+    fn host_key_bridge_fails_closed_when_nobody_answers() {
+        let bridge = connection::HostKeyBridge::with_timeout(Arc::new(StuckVerifier), Duration::from_millis(100));
+        assert!(!ask(&bridge));
+    }
+
+    #[test]
+    fn host_key_bridge_fails_closed_when_the_callback_panics() {
+        let bridge = connection::HostKeyBridge::with_timeout(Arc::new(PanickingVerifier), Duration::from_secs(60));
+        assert!(!ask(&bridge));
     }
 
     #[test]
