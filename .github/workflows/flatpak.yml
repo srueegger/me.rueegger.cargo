@@ -110,6 +110,44 @@ jobs:
             _flatpak \
             "$MANIFEST"
 
+      # FlatPark (github.com/flatpark/flatpark) installs Cargo from this
+      # archive instead of building it: the binary from the build above, its
+      # translations, the compiled settings schema and the licence, under
+      # cargo/. GTK, libadwaita and libsecret come from the GNOME 51 runtime.
+      # _flatpak/files is the installed /app tree; the locales are symlinks
+      # into the .Locale extension there, so copy with -L.
+      - name: Pack Linux tarball
+        run: |
+          if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+            version="${version%.0}"
+          fi
+          tarball="Cargo-$version-linux-${{ matrix.arch }}.tar.xz"
+
+          files=_flatpak/files
+          rm -rf tarball && mkdir -p tarball/cargo/bin tarball/cargo/share/glib-2.0/schemas tarball/cargo/share/doc/cargo
+          install -m755 "$files/bin/cargo-app" tarball/cargo/bin/cargo-app
+          for mo in "$files"/share/locale/*/LC_MESSAGES/cargo-app.mo; do
+            lang_dir="tarball/cargo/share/locale/$(basename "$(dirname "$(dirname "$mo")")")/LC_MESSAGES"
+            mkdir -p "$lang_dir"
+            cp -L "$mo" "$lang_dir/"
+          done
+          install -m644 "$files/share/glib-2.0/schemas/gschemas.compiled" tarball/cargo/share/glib-2.0/schemas/
+          install -m644 LICENSE tarball/cargo/share/doc/cargo/COPYING
+
+          ls tarball/cargo/share/locale/*/LC_MESSAGES/cargo-app.mo > /dev/null
+          tar -C tarball --owner=0 --group=0 --numeric-owner -cJf "$tarball" cargo
+          tar -tvJf "$tarball"
+          echo "TARBALL=$tarball" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: ${{ env.TARBALL }}
+          retention-days: 14
+
       # The whole OSTree repository is passed on (not a single-file bundle):
       # it contains the app together with its .Locale and .Debug extensions.
       - name: Pack build repository
@@ -126,7 +164,10 @@ jobs:
     # macos-26 ships the Xcode with Swift 6.2 that the app needs
     # (@concurrent); the default Xcode of macos-15 is too old.
     runs-on: macos-26
-    # Needed only to attach the ZIP to the GitHub release on tags.
+    # The Linux tarballs from the build job are attached to the release
+    # together with the ZIP.
+    needs: [build]
+    # Needed only to attach the archives to the GitHub release on tags.
     permissions:
       contents: write
     steps:
@@ -179,6 +220,13 @@ jobs:
           path: dist/*.zip
           retention-days: 14
 
+      - uses: actions/download-artifact@v8
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          pattern: linux-*
+          path: dist-linux
+          merge-multiple: true
+
       - name: Attach to GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -204,7 +252,10 @@ jobs:
           PYEOF
           gh release view "$TAG" \
             || gh release create "$TAG" --draft --title "Cargo ${TAG#v}" --notes-file release-notes.md
-          gh release upload "$TAG" dist/*.zip --clobber
+          # The Linux tarballs are what FlatPark installs; the Flatpak
+          # itself comes from flatpak.rueegger.dev.
+          ls dist-linux/Cargo-*-linux-x86_64.tar.xz dist-linux/Cargo-*-linux-aarch64.tar.xz
+          gh release upload "$TAG" dist/*.zip dist-linux/*.tar.xz --clobber
 
   publish:
     name: Publish
