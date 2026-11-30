@@ -2183,7 +2183,7 @@ mod tests {
     #[test]
     fn discard_inactive_delivers_pending_drain() {
         let f = fixture(slow_server(), vec![], None);
-        let ids = f.queue.enqueue(vec![f.upload("a.txt", b"a"), f.upload("p.txt", b"p")]);
+        let ids = f.queue.enqueue(vec![f.upload("a.bin", &pattern(64 * 1024, 1)), f.upload("p.txt", b"p")]);
         assert!(f.queue.pause(ids[1]));
         f.observer.wait_for("a completed", |events| events.iter().any(|e| matches!(e, Event::Status(i, Status::Completed, _) if *i == ids[0])));
         f.wait_resting();
