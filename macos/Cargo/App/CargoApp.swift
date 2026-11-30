@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 struct MainView: View {
     @Bindable var model: AppModel
     @AppStorage("showSidebar") private var showSidebar = true
+    @State private var sheets = SheetPresenter()
 
     var body: some View {
         NavigationSplitView(columnVisibility: sidebarVisibility) {
@@ -84,24 +85,28 @@ struct MainView: View {
         } detail: {
             BrowserView(model: model)
         }
-        .sheet(item: $model.siteManager) { request in
-            SiteManagerView(model: model, request: request)
-        }
-        .sheet(item: $model.passwordPrompt) { site in
-            ConnectSheet(site: site) { secret in
-                Task { await model.connect(site, secret: secret) }
+        // One sheet host for all of them, see `SheetPresenter`
+        .sheet(item: presentedSheet, onDismiss: { sheets.didDismiss(model) }) { sheet in
+            switch sheet {
+            case .hostKey(let request):
+                HostKeySheet(request: request) { trusted in
+                    model.hostKeys.answer(trusted, id: request.id)
+                }
+                .onDisappear { model.hostKeys.dismissed(request.id) }
+            case .conflict(let request):
+                ConflictSheet(request: request) { answer in
+                    model.transfers.answerConflict(answer, id: request.id)
+                }
+            case .password(let site):
+                ConnectSheet(site: site) { secret in
+                    Task { await model.connect(site, secret: secret) }
+                }
+            case .siteManager(let request):
+                SiteManagerView(model: model, request: request)
             }
         }
-        .sheet(item: conflict) { request in
-            ConflictSheet(request: request) { answer in
-                model.transfers.answerConflict(answer, id: request.id)
-            }
-        }
-        .sheet(item: hostKey) { request in
-            HostKeySheet(request: request) { trusted in
-                model.hostKeys.answer(trusted, id: request.id)
-            }
-            .onDisappear { model.hostKeys.dismissed(request.id) }
+        .onChange(of: waitingSheets, initial: true) {
+            sheets.refresh(model)
         }
         .onAppear {
             model.transfers.canAskConflicts = true
@@ -122,16 +127,16 @@ struct MainView: View {
         }
     }
 
-    /// The oldest waiting question. Only the sheet's buttons answer it, so
-    /// the setter has nothing to do.
-    private var conflict: Binding<ConflictRequest?> {
-        Binding(get: { model.transfers.conflicts.first }, set: { _ in })
+    /// The presented sheet; set to `nil` when a sheet closes itself.
+    private var presentedSheet: Binding<MainSheet?> {
+        Binding(get: { sheets.presented }, set: { if $0 == nil { sheets.userDismissed(model) } })
     }
 
-    /// The oldest waiting host key question; answered by the sheet's
-    /// buttons, or "no" when the sheet goes away without one.
-    private var hostKey: Binding<HostKeyRequest?> {
-        Binding(get: { model.hostKeys.questions.first }, set: { _ in })
+    /// Everything that waits for a sheet; a change lets `sheets` react.
+    private var waitingSheets: [String] {
+        model.hostKeys.questions.map { "host-key-\($0.id)" }
+            + model.transfers.conflicts.map { "conflict-\($0.id)" }
+            + [model.passwordPrompt.map { "password-\($0.id)" }, model.siteManager.map { "site-manager-\($0.id)" }].compactMap { $0 }
     }
 
     private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {

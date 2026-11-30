@@ -125,17 +125,19 @@ struct HostKeySheet: View {
             .padding(.leading, 40)
             HStack {
                 Spacer()
-                // Escape cancels, too
-                Button("Cancel") { onAnswer(false) }
-                    .keyboardShortcut(.cancelAction)
-                    .frame(width: 0, height: 0)
-                    .opacity(0)
-                    .accessibilityHidden(true)
                 Button(request.changed ? "Trust New Key" : "Trust", role: request.changed ? .destructive : nil) {
                     onAnswer(true)
                 }
                 Button("Cancel") { onAnswer(false) }
                     .keyboardShortcut(.defaultAction)
+                    // A button has one shortcut: an invisible twin behind
+                    // Cancel takes Escape, without taking room in the row
+                    .background {
+                        Button("Cancel") { onAnswer(false) }
+                            .keyboardShortcut(.cancelAction)
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    }
             }
         }
         .padding(20)
