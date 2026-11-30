@@ -3,9 +3,10 @@ use libadwaita as adw;
 
 use gettextrs::gettext;
 
-use cargo_core::transfer::{expand, Direction, Selection};
+use cargo_core::transfer::{expand, Direction, Selection, TransferId};
 
 use crate::transfer::item::*;
+use crate::transfer::queue::{queue_header_action, HeaderAction};
 
 use super::{CargoWindow, TransferDirection};
 
@@ -40,6 +41,39 @@ impl CargoWindow {
                 }
             }
         ));
+
+        // Pause all / resume all, depending on what the queue holds
+        self.imp().pause_all_button.connect_clicked(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move |_| {
+                let queue = window.imp().transfer_queue.get().unwrap();
+                match queue_header_action(&queue.statuses()) {
+                    HeaderAction::Pause => queue.pause_all(),
+                    HeaderAction::Resume => queue.resume_all(),
+                    HeaderAction::Hidden => {}
+                }
+            }
+        ));
+        self.imp().transfer_queue.get().unwrap().connect_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move || window.update_pause_all_button()
+        ));
+    }
+
+    fn update_pause_all_button(&self) {
+        let button = &self.imp().pause_all_button;
+        let label = match queue_header_action(&self.imp().transfer_queue.get().unwrap().statuses()) {
+            HeaderAction::Pause => gettext("Pause All"),
+            HeaderAction::Resume => gettext("Resume All"),
+            HeaderAction::Hidden => {
+                button.set_visible(false);
+                return;
+            }
+        };
+        button.set_label(&label);
+        button.set_visible(true);
     }
 
     pub(crate) fn setup_transfer_queue_ui(&self) {
@@ -52,81 +86,57 @@ impl CargoWindow {
 
         // Set up the factory for transfer rows
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, list_item| {
+        let window_weak = self.downgrade();
+        factory.connect_setup(move |_, list_item| {
             let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            let row = TransferRow::new();
 
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.set_margin_start(8);
-            row.set_margin_end(8);
-            row.set_margin_top(4);
-            row.set_margin_bottom(4);
+            // The buttons act on whatever item the row shows right now.
+            for action in RowAction::ALL {
+                let list_item_weak = list_item.downgrade();
+                let window_weak = window_weak.clone();
+                row.button(action).connect_clicked(move |_| {
+                    let (Some(list_item), Some(window)) = (list_item_weak.upgrade(), window_weak.upgrade())
+                    else {
+                        return;
+                    };
+                    let Some(item) = list_item.item().and_downcast::<TransferItem>() else {
+                        return;
+                    };
+                    let queue = window.imp().transfer_queue.get().unwrap();
+                    let id = TransferId(item.transfer_id());
+                    match action {
+                        RowAction::Pause => queue.pause(id),
+                        RowAction::Resume => queue.resume(id),
+                        RowAction::Cancel => queue.cancel(id),
+                        RowAction::Retry => queue.retry(id),
+                        RowAction::Remove => queue.remove(id),
+                    }
+                });
+            }
 
-            let icon = gtk::Image::new();
-            row.append(&icon);
-
-            let filename_label = gtk::Label::new(None);
-            filename_label.set_xalign(0.0);
-            filename_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            filename_label.set_width_chars(20);
-            row.append(&filename_label);
-
-            let progress_bar = gtk::ProgressBar::new();
-            progress_bar.set_hexpand(true);
-            progress_bar.set_valign(gtk::Align::Center);
-            row.append(&progress_bar);
-
-            let status_label = gtk::Label::new(None);
-            status_label.set_width_chars(25);
-            status_label.set_xalign(1.0);
-            status_label.add_css_class("caption");
-            status_label.add_css_class("dimmed");
-            row.append(&status_label);
-
-            list_item.set_child(Some(&row));
+            list_item.set_child(Some(&row.container));
+            unsafe {
+                list_item.set_data("transfer-row", row);
+            }
         });
 
         factory.connect_bind(|_, list_item| {
             let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
             let item: TransferItem = list_item.item().and_downcast().unwrap();
-            let row: gtk::Box = list_item.child().and_downcast().unwrap();
+            let row = unsafe { list_item.data::<TransferRow>("transfer-row").unwrap().as_ref().clone() };
 
-            let icon = row.first_child().and_downcast::<gtk::Image>().unwrap();
-            let filename_label = icon
-                .next_sibling()
-                .and_downcast::<gtk::Label>()
-                .unwrap();
-            let progress_bar = filename_label
-                .next_sibling()
-                .and_downcast::<gtk::ProgressBar>()
-                .unwrap();
-            let status_label = progress_bar
-                .next_sibling()
-                .and_downcast::<gtk::Label>()
-                .unwrap();
+            row.icon.set_icon_name(Some(item.direction_icon()));
+            row.filename.set_label(&item.filename());
+            row.update(&item);
 
-            icon.set_icon_name(Some(item.direction_icon()));
-            filename_label.set_label(&item.filename());
-            progress_bar.set_fraction(item.progress());
-            status_label.set_label(&item.status_label());
+            // Any property change (progress, speed, status, error) updates
+            // the row.
+            let id = item.connect_notify_local(None, move |item, _| row.update(item));
 
-            // Bind to property changes for live updates
-            let pb = progress_bar.clone();
-            let sl = status_label.clone();
-            let item_clone = item.clone();
-            let id1 = item.connect_notify_local(Some("progress"), move |item, _| {
-                pb.set_fraction(item.progress());
-                sl.set_label(&item_clone.status_label());
-            });
-
-            let sl2 = status_label.clone();
-            let id2 = item.connect_notify_local(Some("status"), move |item, _| {
-                sl2.set_label(&item.status_label());
-            });
-
-            // Store handler IDs so unbind can disconnect them
+            // Store the handler ID so unbind can disconnect it
             unsafe {
-                list_item.set_data("signal-id-1", id1);
-                list_item.set_data("signal-id-2", id2);
+                list_item.set_data("signal-id", id);
             }
         });
 
@@ -134,13 +144,9 @@ impl CargoWindow {
             let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
             let item: TransferItem = list_item.item().and_downcast().unwrap();
 
-            // Disconnect signal handlers
             unsafe {
-                if let Some(id1) = list_item.steal_data::<glib::SignalHandlerId>("signal-id-1") {
-                    item.disconnect(id1);
-                }
-                if let Some(id2) = list_item.steal_data::<glib::SignalHandlerId>("signal-id-2") {
-                    item.disconnect(id2);
+                if let Some(id) = list_item.steal_data::<glib::SignalHandlerId>("signal-id") {
+                    item.disconnect(id);
                 }
             }
         });
@@ -293,5 +299,136 @@ impl CargoWindow {
                 }
             ),
         );
+    }
+}
+
+/// The buttons at the end of a queue row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowAction {
+    Pause,
+    Resume,
+    Cancel,
+    Retry,
+    Remove,
+}
+
+impl RowAction {
+    const ALL: [RowAction; 5] = [Self::Pause, Self::Resume, Self::Cancel, Self::Retry, Self::Remove];
+
+    fn icon_name(self) -> &'static str {
+        match self {
+            Self::Pause => "media-playback-pause-symbolic",
+            Self::Resume => "media-playback-start-symbolic",
+            Self::Cancel => "process-stop-symbolic",
+            Self::Retry => "view-refresh-symbolic",
+            Self::Remove => "edit-clear-symbolic",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Pause => gettext("Pause"),
+            Self::Resume => gettext("Resume"),
+            Self::Cancel => gettext("Cancel"),
+            Self::Retry => gettext("Retry"),
+            Self::Remove => gettext("Remove"),
+        }
+    }
+
+    /// Whether the button is offered for a row with `status`.
+    fn applies_to(self, status: u32) -> bool {
+        match self {
+            Self::Pause => matches!(status, STATUS_QUEUED | STATUS_ACTIVE),
+            Self::Resume => status == STATUS_PAUSED,
+            Self::Cancel => matches!(status, STATUS_QUEUED | STATUS_ACTIVE | STATUS_PAUSED),
+            Self::Retry => matches!(status, STATUS_FAILED | STATUS_CANCELLED),
+            Self::Remove => {
+                matches!(status, STATUS_FAILED | STATUS_CANCELLED | STATUS_COMPLETED | STATUS_SKIPPED)
+            }
+        }
+    }
+}
+
+/// Widgets of one queue row.
+#[derive(Clone)]
+struct TransferRow {
+    container: gtk::Box,
+    icon: gtk::Image,
+    filename: gtk::Label,
+    progress: gtk::ProgressBar,
+    status: gtk::Label,
+    buttons: Vec<(RowAction, gtk::Button)>,
+}
+
+impl TransferRow {
+    fn new() -> Self {
+        let container = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        container.set_margin_start(8);
+        container.set_margin_end(8);
+        container.set_margin_top(4);
+        container.set_margin_bottom(4);
+
+        let icon = gtk::Image::new();
+        container.append(&icon);
+
+        let filename = gtk::Label::new(None);
+        filename.set_xalign(0.0);
+        filename.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        filename.set_width_chars(20);
+        container.append(&filename);
+
+        let progress = gtk::ProgressBar::new();
+        progress.set_hexpand(true);
+        progress.set_valign(gtk::Align::Center);
+        container.append(&progress);
+
+        let status = gtk::Label::new(None);
+        status.set_width_chars(25);
+        status.set_xalign(1.0);
+        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        status.add_css_class("caption");
+        status.add_css_class("dimmed");
+        container.append(&status);
+
+        let button_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        button_box.set_valign(gtk::Align::Center);
+        let buttons = RowAction::ALL
+            .into_iter()
+            .map(|action| {
+                let label = action.label();
+                let button = gtk::Button::from_icon_name(action.icon_name());
+                button.set_tooltip_text(Some(&label));
+                button.update_property(&[gtk::accessible::Property::Label(&label)]);
+                button.add_css_class("flat");
+                button.add_css_class("circular");
+                button.set_visible(false);
+                button_box.append(&button);
+                (action, button)
+            })
+            .collect();
+        container.append(&button_box);
+
+        Self { container, icon, filename, progress, status, buttons }
+    }
+
+    fn button(&self, action: RowAction) -> &gtk::Button {
+        &self.buttons.iter().find(|(a, _)| *a == action).unwrap().1
+    }
+
+    fn update(&self, item: &TransferItem) {
+        let status = item.status();
+        self.progress.set_fraction(item.progress());
+        self.status.set_label(&item.status_label());
+        // Sizes stay available while the label shows speed and time.
+        let tooltip = match status {
+            STATUS_ACTIVE | STATUS_PAUSED => Some(item.size_label()),
+            // Error messages may be cut off in the row.
+            STATUS_FAILED | STATUS_CANCELLED => Some(item.status_label()),
+            _ => None,
+        };
+        self.status.set_tooltip_text(tooltip.as_deref());
+        for (action, button) in &self.buttons {
+            button.set_visible(action.applies_to(status));
+        }
     }
 }

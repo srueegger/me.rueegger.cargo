@@ -137,7 +137,9 @@ impl CargoWindow {
                         STATUS_QUEUED => {
                             has_active_or_queued = true;
                         }
-                        _ => {} // failed
+                        // What a paused transfer already has stays done.
+                        STATUS_PAUSED => completed_weight += item.progress(),
+                        _ => {} // failed, cancelled
                     }
                 }
 

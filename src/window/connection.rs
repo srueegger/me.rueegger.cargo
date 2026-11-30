@@ -6,7 +6,7 @@ use libadwaita as adw;
 use gettextrs::gettext;
 
 use cargo_core::connection::ConnectionHandle;
-use cargo_core::host_keys::AcceptAll;
+use crate::dialogs::GtkHostKeyVerifier;
 use crate::file_panel::PanelMode;
 use cargo_core::sites::SiteProfile;
 
@@ -20,8 +20,15 @@ impl CargoWindow {
         }
     }
 
+    /// Close the browse connection. Paused, failed and cancelled transfers
+    /// are dropped first; waiting and running ones go on over the queue's
+    /// own connection.
     pub(crate) fn disconnect(&self) {
-        self.imp().transfer_queue.get().unwrap().detach();
+        let queue = self.imp().transfer_queue.get().unwrap();
+        queue.detach();
+        if !queue.has_items() {
+            self.imp().transfer_revealer.set_reveal_child(false);
+        }
         self.imp().right_panel.set_local_mode();
         self.set_transfer_buttons_sensitive(false);
         *self.imp().connected_site_id.borrow_mut() = None;
@@ -61,10 +68,12 @@ impl CargoWindow {
         imp.right_panel.imp().status_label.set_label(&gettext("Connecting…"));
 
         let window_weak = self.downgrade();
+        // Asks on this window about unknown or changed SFTP server keys,
+        // also for the transfer connection opened later.
+        let verifier = GtkHostKeyVerifier::new(self);
 
         glib::spawn_future_local(async move {
-            // Every server key is accepted until the host key dialog exists.
-            match ConnectionHandle::connect(config, Arc::new(AcceptAll)).await {
+            match ConnectionHandle::connect(config, verifier).await {
                 Ok(handle) => {
                     let Some(window) = window_weak.upgrade() else {
                         return;

@@ -382,22 +382,23 @@ impl FilePanel {
 
     /// Switch this panel to remote mode with the given connection.
     /// If `initial_path` is provided, navigate there instead of the connection default.
+    /// A previous connection is closed; that only ends browsing, transfers
+    /// run over the queue's own connection.
     pub fn set_remote_mode(&self, connection: Arc<ConnectionHandle>, initial_path: Option<&str>) {
         let dir = initial_path
             .map(|s| s.to_string())
             .unwrap_or_else(|| connection.current_dir());
-        *self.imp().mode.borrow_mut() = PanelMode::Remote(connection);
+        let previous = self.imp().mode.replace(PanelMode::Remote(connection));
+        disconnect_browsing(previous);
         self.navigate_to_remote(&dir);
     }
 
-    /// Switch this panel back to local mode and disconnect.
+    /// Switch this panel back to local mode and close the browse
+    /// connection. Call `GtkTransferQueue::detach` first; running transfers
+    /// are not affected.
     pub fn set_local_mode(&self) {
-        let mode = self.imp().mode.replace(PanelMode::Local);
-        if let PanelMode::Remote(conn) = mode {
-            glib::spawn_future_local(async move {
-                let _ = conn.disconnect().await;
-            });
-        }
+        let previous = self.imp().mode.replace(PanelMode::Local);
+        disconnect_browsing(previous);
         self.navigate_to(glib::home_dir());
     }
 
@@ -666,6 +667,15 @@ impl FilePanel {
                     panel.emit_by_name::<()>("connection-error", &[&msg]);
                 }
             }
+        });
+    }
+}
+
+/// Close the browse connection of a panel mode that was replaced.
+fn disconnect_browsing(mode: PanelMode) {
+    if let PanelMode::Remote(conn) = mode {
+        glib::spawn_future_local(async move {
+            let _ = conn.disconnect().await;
         });
     }
 }

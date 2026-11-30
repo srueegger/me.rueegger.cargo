@@ -656,3 +656,119 @@ msgstr "Keine gespeicherten Verbindungen"
 #: data/ui/window.ui
 msgid "Add a server with the + button"
 msgstr "Fügen Sie mit der Schaltfläche + einen Server hinzu"
+
+#
+# ── Pause, resume and cancel (51.1) ──────────────────────────
+#
+
+#: src/transfer/item.rs
+msgid "Paused"
+msgstr "Angehalten"
+
+#: src/transfer/item.rs
+msgid "Cancelled"
+msgstr "Abgebrochen"
+
+#: src/transfer/item.rs
+msgid "Cancelled: %s"
+msgstr "Abgebrochen: %s"
+
+#: src/transfer/queue.rs
+msgid "%d s left"
+msgstr "noch %d s"
+
+#: src/transfer/queue.rs
+msgid "%d min left"
+msgstr "noch %d min"
+
+#: src/transfer/queue.rs
+msgid "%d h %d min left"
+msgstr "noch %d h %d min"
+
+#: src/window/transfers.rs
+msgid "Pause All"
+msgstr "Alle anhalten"
+
+#: src/window/transfers.rs
+msgid "Resume All"
+msgstr "Alle fortsetzen"
+
+#: src/window/transfers.rs
+msgid "Pause"
+msgstr "Anhalten"
+
+#: src/window/transfers.rs src/dialogs/overwrite_dialog.rs
+msgid "Resume"
+msgstr "Fortsetzen"
+
+#: src/window/transfers.rs
+msgid "Retry"
+msgstr "Wiederholen"
+
+#: src/window/transfers.rs
+msgid "Remove"
+msgstr "Entfernen"
+
+#: src/dialogs/overwrite_dialog.rs
+msgid "Source: %s · Destination: %s"
+msgstr "Quelle: %s · Ziel: %s"
+
+#: src/dialogs/overwrite_dialog.rs
+msgid "unknown"
+msgstr "unbekannt"
+
+#: src/window/mod.rs
+msgid "Transfers Still Running"
+msgstr "Transfers laufen noch"
+
+#: src/window/mod.rs
+msgid "The running transfers will be cancelled."
+msgstr "Die laufenden Transfers werden abgebrochen."
+
+#
+# ── host_key_dialog.rs ───────────────────────────────────────
+#
+
+#: src/dialogs/host_key_dialog.rs
+msgid "Unknown Server"
+msgstr "Unbekannter Server"
+
+#: src/dialogs/host_key_dialog.rs
+msgid ""
+"Cargo has not connected to this server before. Trust it only if the "
+"fingerprint matches the one of your server."
+msgstr ""
+"Cargo war noch nie mit diesem Server verbunden. Vertraue ihm nur, wenn der "
+"Fingerabdruck mit dem deines Servers übereinstimmt."
+
+#: src/dialogs/host_key_dialog.rs
+msgid "Trust"
+msgstr "Vertrauen"
+
+#: src/dialogs/host_key_dialog.rs
+msgid "Server Key Has Changed"
+msgstr "Serverschlüssel hat sich geändert"
+
+#: src/dialogs/host_key_dialog.rs
+msgid ""
+"Someone could be intercepting the connection. Only trust the new key if you "
+"know that the server was set up again."
+msgstr ""
+"Jemand könnte die Verbindung abfangen. Vertraue dem neuen Schlüssel nur, "
+"wenn du weisst, dass der Server neu eingerichtet wurde."
+
+#: src/dialogs/host_key_dialog.rs
+msgid "Trust New Key"
+msgstr "Neuen Schlüssel vertrauen"
+
+#: src/dialogs/host_key_dialog.rs
+msgid "Server"
+msgstr "Server"
+
+#: src/dialogs/host_key_dialog.rs
+msgid "Key type"
+msgstr "Schlüsseltyp"
+
+#: src/dialogs/host_key_dialog.rs
+msgid "Fingerprint"
+msgstr "Fingerabdruck"

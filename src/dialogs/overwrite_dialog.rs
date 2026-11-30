@@ -6,6 +6,7 @@
 // the Free Software Foundation; either version 2 of the License, or
 // (at your option) any later version.
 
+use cargo_core::format::format_size;
 use gettextrs::gettext;
 use gtk::prelude::*;
 use libadwaita as adw;
@@ -14,15 +15,22 @@ use adw::prelude::*;
 // The decision logic and these types live in the core.
 pub use cargo_core::transfer::{ConflictAction, ConflictResolution};
 
-/// Show an overwrite confirmation dialog for the given filename.
+/// Show an overwrite confirmation dialog for the given filename, with the
+/// sizes of source and destination (`None`: unknown). "Resume" is offered
+/// only when the destination is smaller than the source.
 /// Returns `None` if the dialog was dismissed (treated as Skip).
 pub async fn show_overwrite_dialog(
     window: &impl IsA<gtk::Widget>,
     filename: &str,
+    source_size: u64,
+    dest_size: Option<u64>,
 ) -> Option<ConflictResolution> {
     let (tx, rx) = async_channel::bounded::<Option<ConflictResolution>>(1);
 
     let radio_overwrite = gtk::CheckButton::with_label(&gettext("Overwrite"));
+    let radio_resume = gtk::CheckButton::with_label(&gettext("Resume"));
+    radio_resume.set_group(Some(&radio_overwrite));
+    let can_resume = dest_size.is_some_and(|dest| dest < source_size);
     let radio_size = gtk::CheckButton::with_label(&gettext("Overwrite if size differs"));
     radio_size.set_group(Some(&radio_overwrite));
     let radio_newer = gtk::CheckButton::with_label(&gettext("Overwrite if source is newer"));
@@ -42,6 +50,9 @@ pub async fn show_overwrite_dialog(
     vbox.set_margin_start(12);
     vbox.set_margin_end(12);
     vbox.append(&radio_overwrite);
+    if can_resume {
+        vbox.append(&radio_resume);
+    }
     vbox.append(&radio_size);
     vbox.append(&radio_newer);
     vbox.append(&radio_skip);
@@ -55,10 +66,12 @@ pub async fn show_overwrite_dialog(
 
     let dialog = adw::AlertDialog::builder()
         .heading(gettext("File already exists"))
-        .body(
+        .body(format!(
+            "{}\n\n{}",
             gettext("The file '%s' already exists at the destination. What would you like to do?")
                 .replace("%s", filename),
-        )
+            sizes_label(source_size, dest_size),
+        ))
         .build();
 
     dialog.set_extra_child(Some(&vbox));
@@ -70,7 +83,9 @@ pub async fn show_overwrite_dialog(
 
     dialog.connect_response(None, move |_dialog, response| {
         let result = if response == "ok" {
-            let action = if radio_size.is_active() {
+            let action = if can_resume && radio_resume.is_active() {
+                ConflictAction::Resume
+            } else if radio_size.is_active() {
                 ConflictAction::OverwriteIfSizeDiffers
             } else if radio_newer.is_active() {
                 ConflictAction::OverwriteIfNewer
@@ -94,4 +109,12 @@ pub async fn show_overwrite_dialog(
     dialog.present(Some(window));
 
     rx.recv().await.unwrap_or(None)
+}
+
+/// "Source: 2.0 MB · Destination: 1.2 MB".
+fn sizes_label(source_size: u64, dest_size: Option<u64>) -> String {
+    let dest = dest_size.map(format_size).unwrap_or_else(|| gettext("unknown"));
+    gettext("Source: %s · Destination: %s")
+        .replacen("%s", &format_size(source_size), 1)
+        .replacen("%s", &dest, 1)
 }
