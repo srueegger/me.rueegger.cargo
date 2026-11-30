@@ -20,7 +20,7 @@ russh = "0.65"
 russh-sftp = "4.0"
 
 # Async runtime
-tokio = { version = "1.49", features = ["rt-multi-thread", "fs", "io-util", "sync", "time"] }
+tokio = { version = "1.49", features = ["rt-multi-thread", "fs", "io-util", "sync", "time", "macros"] }
 async-trait = "0.1"
 async-channel = "2.5"
 

@@ -20,8 +20,12 @@
 //! additionally enables the SFTP key-file test.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use super::{AuthMethod, ConnectionConfig, ProtocolType, TransferControl, create_protocol};
+use super::{
+    AuthMethod, ConnectionConfig, Interruption, ProgressSender, Protocol, ProtocolError, ProtocolType,
+    TransferControl, TransferProgress, create_protocol,
+};
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set for integration tests"))
@@ -182,4 +186,260 @@ fn wrong_password_is_rejected() {
         let result = rt.block_on(proto.connect(&config));
         assert!(result.is_err(), "{protocol} accepted a wrong password");
     }
+}
+
+// Pause, cancel and resume. The transfers are large enough that a request on
+// the first progress event always arrives while data is still flowing.
+
+const LARGE: usize = 32 * 1024 * 1024;
+
+fn large_payload() -> Vec<u8> {
+    (0..LARGE as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8 ^ (i >> 13) as u8).collect()
+}
+
+/// A connected protocol with a fresh remote test directory and a local
+/// scratch directory holding `LARGE` bytes in `source.bin`.
+struct Fixture {
+    proto: Box<dyn Protocol>,
+    base: String,
+    local: PathBuf,
+    payload: Vec<u8>,
+}
+
+impl Fixture {
+    async fn new(config: &ConnectionConfig, tag: &str) -> Self {
+        let mut proto = create_protocol(config.protocol);
+        proto.connect(config).await.expect("connect");
+        let home = proto.get_current_dir().await.expect("pwd");
+        let base = format!("{}/it-{tag}-{}", home.trim_end_matches('/'), uuid::Uuid::new_v4());
+        proto.mkdir(&base).await.expect("mkdir");
+        let local = scratch_dir(tag);
+        let payload = large_payload();
+        std::fs::write(local.join("source.bin"), &payload).unwrap();
+        Self { proto, base, local, payload }
+    }
+
+    fn source(&self) -> PathBuf {
+        self.local.join("source.bin")
+    }
+
+    fn remote(&self, name: &str) -> String {
+        format!("{}/{name}", self.base)
+    }
+
+    /// Puts the payload on the server as `name`, without interruption.
+    async fn put(&self, name: &str) -> String {
+        let remote = self.remote(name);
+        self.proto.upload(&self.source(), &remote, 0, None, &TransferControl::new()).await.expect("upload");
+        remote
+    }
+
+    async fn remote_size(&self, name: &str) -> u64 {
+        let entries = self.proto.list_dir(&self.base).await.expect("list");
+        entries.iter().find(|e| e.name == name).expect("remote file listed").size
+    }
+
+    async fn cleanup(mut self) {
+        for entry in self.proto.list_dir(&self.base).await.expect("list for cleanup") {
+            self.proto.delete(&self.remote(&entry.name)).await.expect("delete");
+        }
+        self.proto.delete_dir(&self.base).await.expect("rmdir");
+        self.proto.disconnect().await.expect("disconnect");
+        let _ = std::fs::remove_dir_all(&self.local);
+    }
+}
+
+/// A progress channel that applies `request` to `control` on the first event
+/// with transferred bytes. The task yields the moment of the request.
+fn interrupt_on_first_progress(
+    control: &TransferControl,
+    request: fn(&TransferControl),
+) -> (ProgressSender, tokio::task::JoinHandle<Option<Instant>>) {
+    let (tx, rx) = async_channel::unbounded::<TransferProgress>();
+    let control = control.clone();
+    let task = tokio::spawn(async move {
+        while let Ok(progress) = rx.recv().await {
+            if progress.bytes_transferred > 0 {
+                let at = Instant::now();
+                request(&control);
+                return Some(at);
+            }
+        }
+        None
+    });
+    (tx, task)
+}
+
+fn assert_interrupted(result: super::Result<()>, expected: Interruption) {
+    match result {
+        Err(ProtocolError::Interrupted(got)) => assert_eq!(got, expected),
+        other => panic!("expected Interrupted({expected:?}), got {other:?}"),
+    }
+}
+
+/// Collects the progress events of a finished transfer.
+fn drain(rx: &async_channel::Receiver<TransferProgress>) -> Vec<u64> {
+    std::iter::from_fn(|| rx.try_recv().ok()).map(|p| p.bytes_transferred).collect()
+}
+
+fn resume_download(config: ConnectionConfig, tag: &str) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let fx = Fixture::new(&config, tag).await;
+        let remote = fx.put("data.bin").await;
+        let dst = fx.local.join("download.bin");
+
+        let control = TransferControl::new();
+        let (tx, watcher) = interrupt_on_first_progress(&control, TransferControl::pause);
+        assert_interrupted(fx.proto.download(&remote, &dst, 0, Some(tx), &control).await, Interruption::Pause);
+        assert!(watcher.await.unwrap().is_some(), "no progress before the pause");
+
+        let partial = std::fs::metadata(&dst).unwrap().len();
+        assert!(partial > 0 && partial < LARGE as u64, "partial size {partial}");
+
+        let (tx, rx) = async_channel::unbounded();
+        fx.proto.download(&remote, &dst, partial, Some(tx), &TransferControl::new()).await.expect("resumed download");
+        let events = drain(&rx);
+        assert!(events.iter().all(|&b| b >= partial), "progress below the offset: {events:?}");
+        assert_eq!(events.last().copied(), Some(LARGE as u64));
+        assert!(std::fs::read(&dst).unwrap() == fx.payload, "resumed download differs");
+        fx.cleanup().await;
+    });
+}
+
+fn resume_upload(config: ConnectionConfig, tag: &str) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let fx = Fixture::new(&config, tag).await;
+        let remote = fx.remote("data.bin");
+
+        let control = TransferControl::new();
+        let (tx, watcher) = interrupt_on_first_progress(&control, TransferControl::pause);
+        assert_interrupted(fx.proto.upload(&fx.source(), &remote, 0, Some(tx), &control).await, Interruption::Pause);
+        assert!(watcher.await.unwrap().is_some(), "no progress before the pause");
+
+        let partial = fx.remote_size("data.bin").await;
+        assert!(partial > 0 && partial < LARGE as u64, "partial size {partial}");
+
+        let (tx, rx) = async_channel::unbounded();
+        fx.proto.upload(&fx.source(), &remote, partial, Some(tx), &TransferControl::new()).await.expect("resumed upload");
+        let events = drain(&rx);
+        assert!(events.iter().all(|&b| b >= partial), "progress below the offset: {events:?}");
+        assert_eq!(events.last().copied(), Some(LARGE as u64));
+
+        let dst = fx.local.join("check.bin");
+        fx.proto.download(&remote, &dst, 0, None, &TransferControl::new()).await.expect("download");
+        assert!(std::fs::read(&dst).unwrap() == fx.payload, "resumed upload differs");
+        fx.cleanup().await;
+    });
+}
+
+/// After an interrupted download the FTP control connection is in step again.
+fn abort_keeps_control_connection(config: ConnectionConfig, tag: &str) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let fx = Fixture::new(&config, tag).await;
+        let remote = fx.put("data.bin").await;
+
+        let control = TransferControl::new();
+        let (tx, _watcher) = interrupt_on_first_progress(&control, TransferControl::pause);
+        let dst = fx.local.join("download.bin");
+        assert_interrupted(fx.proto.download(&remote, &dst, 0, Some(tx), &control).await, Interruption::Pause);
+
+        assert!(fx.proto.is_connected(), "abort dropped the connection");
+        fx.proto.list_dir("/").await.expect("list after abort");
+        fx.cleanup().await;
+    });
+}
+
+/// A cancel stops a download and an upload within one second.
+fn cancel_returns_interrupted(config: ConnectionConfig, tag: &str) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let fx = Fixture::new(&config, tag).await;
+        let remote = fx.put("data.bin").await;
+
+        let control = TransferControl::new();
+        let (tx, watcher) = interrupt_on_first_progress(&control, TransferControl::cancel);
+        let result = fx.proto.download(&remote, &fx.local.join("download.bin"), 0, Some(tx), &control).await;
+        let requested = watcher.await.unwrap();
+        let elapsed = requested.unwrap_or_else(|| panic!("no progress before the cancel: {result:?}")).elapsed();
+        assert_interrupted(result, Interruption::Cancel);
+        assert!(elapsed < Duration::from_secs(1), "download cancel took {elapsed:?}");
+
+        let control = TransferControl::new();
+        let (tx, watcher) = interrupt_on_first_progress(&control, TransferControl::cancel);
+        let result = fx.proto.upload(&fx.source(), &fx.remote("up.bin"), 0, Some(tx), &control).await;
+        let requested = watcher.await.unwrap();
+        let elapsed = requested.unwrap_or_else(|| panic!("no progress before the cancel: {result:?}")).elapsed();
+        assert_interrupted(result, Interruption::Cancel);
+        assert!(elapsed < Duration::from_secs(1), "upload cancel took {elapsed:?}");
+        fx.cleanup().await;
+    });
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn resume_download_ftp() {
+    resume_download(config(ProtocolType::Ftp, password()), "resume-down-ftp");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn resume_download_ftps() {
+    resume_download(config(ProtocolType::Ftps, password()), "resume-down-ftps");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn resume_download_sftp() {
+    resume_download(config(ProtocolType::Sftp, password()), "resume-down-sftp");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn resume_upload_ftp() {
+    resume_upload(config(ProtocolType::Ftp, password()), "resume-up-ftp");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn resume_upload_ftps() {
+    resume_upload(config(ProtocolType::Ftps, password()), "resume-up-ftps");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn resume_upload_sftp() {
+    resume_upload(config(ProtocolType::Sftp, password()), "resume-up-sftp");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn abort_keeps_control_connection_ftp() {
+    abort_keeps_control_connection(config(ProtocolType::Ftp, password()), "abort-ftp");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn abort_keeps_control_connection_ftps() {
+    abort_keeps_control_connection(config(ProtocolType::Ftps, password()), "abort-ftps");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn cancel_returns_interrupted_ftp() {
+    cancel_returns_interrupted(config(ProtocolType::Ftp, password()), "cancel-ftp");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn cancel_returns_interrupted_ftps() {
+    cancel_returns_interrupted(config(ProtocolType::Ftps, password()), "cancel-ftps");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn cancel_returns_interrupted_sftp() {
+    cancel_returns_interrupted(config(ProtocolType::Sftp, password()), "cancel-sftp");
 }

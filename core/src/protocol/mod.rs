@@ -199,6 +199,103 @@ impl ProgressThrottle {
     }
 }
 
+/// Size of one copy step in the transfer loops.
+const CHUNK_SIZE: usize = 32 * 1024;
+
+/// How long cleaning up after an interruption (FTP `ABOR`, closing an SFTP
+/// handle) may take before the connection is given up.
+const INTERRUPT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Copies `reader` to `writer` until the end of `reader` and returns the bytes
+/// copied plus `offset`, the position the copy started at.
+///
+/// Every read and write is raced against `control`, so a stalled network call
+/// cannot hold up a pause or cancel. Between reading and writing a chunk the
+/// request is checked as well: with both sides ready, the race alone would
+/// never pick the request. A request arriving after the last chunk is written
+/// is ignored, the transfer counts as complete. The caller flushes or
+/// finalizes the writer and sends the final progress event.
+async fn copy_with_control<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    offset: u64,
+    throttle: &mut ProgressThrottle,
+    control: &TransferControl,
+) -> Result<u64>
+where
+    R: tokio::io::AsyncRead + Unpin + ?Sized,
+    W: tokio::io::AsyncWrite + Unpin + ?Sized,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let failed = |e: std::io::Error| ProtocolError::TransferFailed(e.to_string());
+    let mut done = offset;
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    loop {
+        let n = tokio::select! {
+            biased;
+            read = reader.read(&mut buf) => read.map_err(failed)?,
+            interruption = control.interrupted() => return Err(ProtocolError::Interrupted(interruption)),
+        };
+        if n == 0 {
+            return Ok(done);
+        }
+        if let Some(interruption) = control.requested() {
+            return Err(ProtocolError::Interrupted(interruption));
+        }
+        tokio::select! {
+            biased;
+            written = writer.write_all(&buf[..n]) => written.map_err(failed)?,
+            interruption = control.interrupted() => return Err(ProtocolError::Interrupted(interruption)),
+        }
+        done += n as u64;
+        throttle.report(done);
+    }
+}
+
+/// Opens the local target of a download: rewritten for `offset == 0`,
+/// otherwise cut to `offset` and positioned there. A file shorter than
+/// `offset` cannot be continued.
+async fn open_download_target(path: &Path, offset: u64) -> Result<tokio::fs::File> {
+    use tokio::io::AsyncSeekExt;
+
+    let failed = |e: std::io::Error| ProtocolError::TransferFailed(e.to_string());
+    if offset == 0 {
+        return tokio::fs::File::create(path).await.map_err(failed);
+    }
+    let mut file = tokio::fs::OpenOptions::new().write(true).open(path).await.map_err(failed)?;
+    let len = file.metadata().await.map_err(failed)?.len();
+    if len < offset {
+        return Err(ProtocolError::TransferFailed(format!(
+            "{} is shorter ({len} bytes) than offset {offset}",
+            path.display()
+        )));
+    }
+    file.set_len(offset).await.map_err(failed)?;
+    file.seek(std::io::SeekFrom::Start(offset)).await.map_err(failed)?;
+    Ok(file)
+}
+
+/// Opens the local source of an upload, positioned at `offset`, and returns
+/// it with its size. A source shorter than `offset` cannot be continued.
+async fn open_upload_source(path: &Path, offset: u64) -> Result<(tokio::fs::File, u64)> {
+    use tokio::io::AsyncSeekExt;
+
+    let failed = |e: std::io::Error| ProtocolError::TransferFailed(e.to_string());
+    let mut file = tokio::fs::File::open(path).await.map_err(failed)?;
+    let len = file.metadata().await.map_err(failed)?.len();
+    if len < offset {
+        return Err(ProtocolError::TransferFailed(format!(
+            "offset {offset} beyond end of {} ({len} bytes)",
+            path.display()
+        )));
+    }
+    if offset > 0 {
+        file.seek(std::io::SeekFrom::Start(offset)).await.map_err(failed)?;
+    }
+    Ok((file, len))
+}
+
 /// The core protocol trait. All file transfer protocols implement this.
 ///
 /// To add a new protocol, implement this trait for your protocol struct.

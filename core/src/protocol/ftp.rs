@@ -8,14 +8,16 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use super::{
-    AuthMethod, ConnectionConfig, ProgressSender, Protocol, ProtocolError, ProtocolType,
-    RemoteEntry, Result, TransferControl, TransferProgress,
+    AuthMethod, ConnectionConfig, INTERRUPT_CLEANUP_TIMEOUT, ProgressSender, ProgressThrottle, Protocol,
+    ProtocolError, ProtocolType, RemoteEntry, Result, TransferControl, copy_with_control,
+    open_download_target, open_upload_source,
 };
 
 /// Wrapper to handle both plain FTP and FTPS (TLS) connections.
@@ -37,137 +39,162 @@ macro_rules! ftp_call {
     };
 }
 
-/// Download implementation macro. Used in both Plain and Secure match arms
-/// because `retr_as_stream` returns a type-parameterized `DataStream<T>`.
-macro_rules! ftp_download_impl {
-    ($ftp:expr, $remote_path:expr, $local_path:expr, $progress:expr) => {{
-        let total_bytes = $ftp.size($remote_path).await.ok();
+fn transfer_failed(e: impl std::fmt::Display) -> ProtocolError {
+    ProtocolError::TransferFailed(e.to_string())
+}
 
-        let mut reader = $ftp
-            .retr_as_stream($remote_path)
-            .await
-            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
+/// A 5xx reply to a transfer command. suppaftp sends `REST` together with
+/// `RETR`/`APPE`, so a refused resume cannot be told apart from other
+/// permanent failures.
+fn is_permanent_failure(error: &suppaftp::FtpError) -> bool {
+    matches!(error, suppaftp::FtpError::UnexpectedResponse(r) if (500..600).contains(&r.status.code()))
+}
 
-        let mut file = tokio::fs::File::create($local_path)
-            .await
-            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-
-        let mut bytes_transferred: u64 = 0;
-        let mut last_reported: u64 = 0;
-        let mut buf = vec![0u8; 32768];
-
-        loop {
-            let n = reader
-                .read(&mut buf)
-                .await
-                .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-            if n == 0 {
-                break;
+/// Ends an interrupted transfer by closing the data connection and reading
+/// the server's reply to it (226, or a 4xx/5xx for the broken-off transfer),
+/// so that the control connection is in step for the next command.
+///
+/// `ABOR` (suppaftp's `abort`) is not used: vsftpd in its default setup
+/// (`async_abor_enable=NO`) reads `ABOR` only after the transfer has ended and
+/// then sends an extra "225 No transfer to ABOR", which the next command
+/// would take as its reply.
+///
+/// If no reply arrives in time or the control connection fails, the
+/// connection is marked as broken: it reports itself as disconnected and the
+/// caller connects again.
+macro_rules! ftp_close_interrupted {
+    ($stream:expr, $broken:expr) => {{
+        match tokio::time::timeout(INTERRUPT_CLEANUP_TIMEOUT, $stream.finish()).await {
+            Ok(Ok(())) => {}
+            // A reply was read, the control connection is in step.
+            Ok(Err(suppaftp::FtpError::UnexpectedResponse(reply))) => {
+                log::debug!("Interrupted FTP transfer ended with {reply}");
             }
-
-            tokio::io::AsyncWriteExt::write_all(&mut file, &buf[..n])
-                .await
-                .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-
-            bytes_transferred += n as u64;
-
-            if let Some(ref sender) = $progress {
-                if bytes_transferred - last_reported >= 262144 {
-                    last_reported = bytes_transferred;
-                    let _ = sender.try_send(TransferProgress {
-                        bytes_transferred,
-                        total_bytes: total_bytes.map(|s| s as u64),
-                    });
-                }
+            Ok(Err(e)) => {
+                log::warn!("Ending the interrupted FTP transfer failed, dropping the connection: {e}");
+                $broken.store(true, Ordering::SeqCst);
+            }
+            Err(_) => {
+                log::warn!("Ending the interrupted FTP transfer timed out, dropping the connection");
+                $broken.store(true, Ordering::SeqCst);
             }
         }
+    }};
+}
+
+/// Download implementation macro. Used in both Plain and Secure match arms
+/// because `retr_as_stream` returns a type-parameterized `TransferStream<T>`.
+macro_rules! ftp_download_impl {
+    ($ftp:expr, $remote_path:expr, $local_path:expr, $offset:expr, $progress:expr, $control:expr, $broken:expr) => {{
+        let total_bytes = $ftp.size($remote_path).await.ok().map(|s| s as u64);
+
+        // The local file is only touched once the server has accepted RETR,
+        // so a failed attempt keeps the partial file.
+        let mut offset: u64 = $offset;
+        let mut reader = loop {
+            if offset > 0 {
+                $ftp.resume_transfer(offset as usize).await.map_err(transfer_failed)?;
+            }
+            match $ftp.retr_as_stream($remote_path).await {
+                Ok(reader) => break reader,
+                Err(e) if offset > 0 && is_permanent_failure(&e) => {
+                    log::warn!("Server refused to resume {} at {offset}, starting over: {e}", $remote_path);
+                    offset = 0;
+                }
+                Err(e) => return Err(transfer_failed(e)),
+            }
+        };
+
+        let mut file = match open_download_target($local_path, offset).await {
+            Ok(file) => file,
+            Err(e) => {
+                ftp_close_interrupted!(reader, $broken);
+                return Err(e);
+            }
+        };
+
+        let mut throttle = ProgressThrottle::new($progress, total_bytes);
+        let copied = copy_with_control(&mut reader, &mut file, offset, &mut throttle, $control).await;
 
         // tokio writes in the background; without flush the file may still
-        // be incomplete when we report success, and a failed last write
-        // would go unnoticed.
-        tokio::io::AsyncWriteExt::flush(&mut file)
-            .await
-            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
+        // be incomplete when we return, and a failed last write would go
+        // unnoticed. A partial file left by a pause must be complete too.
+        let flushed = file.flush().await.map_err(transfer_failed);
 
-        // Send final progress
-        if let Some(ref sender) = $progress {
-            let _ = sender.try_send(TransferProgress {
-                bytes_transferred,
-                total_bytes: total_bytes.map(|s| s as u64),
-            });
+        match copied {
+            Ok(done) => {
+                flushed?;
+                reader.finish().await.map_err(transfer_failed)?;
+                throttle.finish(done);
+                Ok(())
+            }
+            Err(ProtocolError::Interrupted(interruption)) => {
+                ftp_close_interrupted!(reader, $broken);
+                flushed?;
+                Err(ProtocolError::Interrupted(interruption))
+            }
+            // Dropping the stream leaves the server's reply for the next command.
+            Err(e) => Err(e),
         }
-
-        reader
-            .finish()
-            .await
-            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-
-        Ok(())
     }};
 }
 
 /// Upload implementation macro. Used in both Plain and Secure match arms
-/// because `put_with_stream` returns a type-parameterized `DataStream<T>`.
+/// because `put_with_stream` returns a type-parameterized `TransferStream<T>`.
 macro_rules! ftp_upload_impl {
-    ($ftp:expr, $local_path:expr, $remote_path:expr, $progress:expr) => {{
-        let metadata = tokio::fs::metadata($local_path)
-            .await
-            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-        let total_bytes = metadata.len();
-
-        let mut file = tokio::fs::File::open($local_path)
-            .await
-            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-
-        let mut writer = $ftp
-            .put_with_stream($remote_path)
-            .await
-            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-
-        let mut bytes_transferred: u64 = 0;
-        let mut last_reported: u64 = 0;
-        let mut buf = vec![0u8; 32768];
-
-        loop {
-            let n = file
-                .read(&mut buf)
-                .await
-                .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-
-            tokio::io::AsyncWriteExt::write_all(&mut writer, &buf[..n])
-                .await
-                .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-
-            bytes_transferred += n as u64;
-
-            if let Some(ref sender) = $progress {
-                if bytes_transferred - last_reported >= 262144 {
-                    last_reported = bytes_transferred;
-                    let _ = sender.try_send(TransferProgress {
-                        bytes_transferred,
-                        total_bytes: Some(total_bytes),
-                    });
+    ($ftp:expr, $local_path:expr, $remote_path:expr, $offset:expr, $progress:expr, $control:expr, $broken:expr) => {{
+        let mut offset: u64 = $offset;
+        if offset > 0 {
+            // APPE continues at the end of the remote file, which therefore
+            // has to be exactly `offset` bytes long.
+            match $ftp.size($remote_path).await {
+                Ok(size) if size as u64 == offset => {}
+                Ok(size) => {
+                    return Err(ProtocolError::TransferFailed(format!(
+                        "{} is {size} bytes long, cannot continue at {offset}",
+                        $remote_path
+                    )));
+                }
+                Err(e) => {
+                    log::warn!("Cannot check the size of {}, starting over: {e}", $remote_path);
+                    offset = 0;
                 }
             }
         }
 
-        // Send final progress
-        if let Some(ref sender) = $progress {
-            let _ = sender.try_send(TransferProgress {
-                bytes_transferred,
-                total_bytes: Some(total_bytes),
-            });
+        let (mut file, total_bytes) = open_upload_source($local_path, offset).await?;
+
+        let mut writer = loop {
+            let opened = if offset > 0 {
+                $ftp.append_with_stream($remote_path).await
+            } else {
+                $ftp.put_with_stream($remote_path).await
+            };
+            match opened {
+                Ok(writer) => break writer,
+                Err(e) if offset > 0 && is_permanent_failure(&e) => {
+                    log::warn!("Server refused to append to {}, starting over: {e}", $remote_path);
+                    offset = 0;
+                    file.seek(std::io::SeekFrom::Start(0)).await.map_err(transfer_failed)?;
+                }
+                Err(e) => return Err(transfer_failed(e)),
+            }
+        };
+
+        let mut throttle = ProgressThrottle::new($progress, Some(total_bytes));
+        match copy_with_control(&mut file, &mut writer, offset, &mut throttle, $control).await {
+            Ok(done) => {
+                writer.finish().await.map_err(transfer_failed)?;
+                throttle.finish(done);
+                Ok(())
+            }
+            Err(ProtocolError::Interrupted(interruption)) => {
+                ftp_close_interrupted!(writer, $broken);
+                Err(ProtocolError::Interrupted(interruption))
+            }
+            // Dropping the stream leaves the server's reply for the next command.
+            Err(e) => Err(e),
         }
-
-        writer
-            .finish()
-            .await
-            .map_err(|e| ProtocolError::TransferFailed(e.to_string()))?;
-
-        Ok(())
     }};
 }
 
@@ -195,6 +222,9 @@ fn system_root_store() -> suppaftp::tokio_rustls::rustls::RootCertStore {
 pub struct FtpProtocol {
     stream: Option<Arc<Mutex<FtpStream>>>,
     protocol_type: ProtocolType,
+    /// Set when an interrupted transfer could not be aborted cleanly: the
+    /// control connection may be out of step, so it is no longer used.
+    broken: AtomicBool,
 }
 
 impl FtpProtocol {
@@ -202,10 +232,14 @@ impl FtpProtocol {
         Self {
             stream: None,
             protocol_type: ProtocolType::Ftp,
+            broken: AtomicBool::new(false),
         }
     }
 
     fn stream(&self) -> Result<Arc<Mutex<FtpStream>>> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(ProtocolError::NotConnected);
+        }
         self.stream
             .clone()
             .ok_or(ProtocolError::NotConnected)
@@ -260,19 +294,24 @@ impl Protocol for FtpProtocol {
 
         self.protocol_type = config.protocol;
         self.stream = Some(Arc::new(Mutex::new(stream)));
+        self.broken.store(false, Ordering::SeqCst);
         Ok(())
     }
 
     async fn disconnect(&mut self) -> Result<()> {
         if let Some(stream) = self.stream.take() {
-            let mut ftp = stream.lock().await;
-            let _ = ftp_call!(&mut *ftp, quit());
+            // QUIT on a connection out of step could wait for a reply that
+            // never comes; dropping it closes the socket.
+            if !self.broken.swap(false, Ordering::SeqCst) {
+                let mut ftp = stream.lock().await;
+                let _ = ftp_call!(&mut *ftp, quit());
+            }
         }
         Ok(())
     }
 
     fn is_connected(&self) -> bool {
-        self.stream.is_some()
+        self.stream.is_some() && !self.broken.load(Ordering::SeqCst)
     }
 
     async fn list_dir(&self, path: &str) -> Result<Vec<RemoteEntry>> {
@@ -314,18 +353,19 @@ impl Protocol for FtpProtocol {
         local_path: &Path,
         offset: u64,
         progress: Option<ProgressSender>,
-        _control: &TransferControl,
+        control: &TransferControl,
     ) -> Result<()> {
-        if offset != 0 {
-            // Resuming arrives with the transfer connection work (task 3).
-            return Err(ProtocolError::TransferFailed("resume not supported".into()));
-        }
         let stream = self.stream()?;
         let mut ftp = stream.lock().await;
+        let broken = &self.broken;
 
         match &mut *ftp {
-            FtpStream::Plain(s) => ftp_download_impl!(s, remote_path, local_path, progress),
-            FtpStream::Secure(s) => ftp_download_impl!(s, remote_path, local_path, progress),
+            FtpStream::Plain(s) => {
+                ftp_download_impl!(s, remote_path, local_path, offset, progress, control, broken)
+            }
+            FtpStream::Secure(s) => {
+                ftp_download_impl!(s, remote_path, local_path, offset, progress, control, broken)
+            }
         }
     }
 
@@ -335,18 +375,19 @@ impl Protocol for FtpProtocol {
         remote_path: &str,
         offset: u64,
         progress: Option<ProgressSender>,
-        _control: &TransferControl,
+        control: &TransferControl,
     ) -> Result<()> {
-        if offset != 0 {
-            // Resuming arrives with the transfer connection work (task 3).
-            return Err(ProtocolError::TransferFailed("resume not supported".into()));
-        }
         let stream = self.stream()?;
         let mut ftp = stream.lock().await;
+        let broken = &self.broken;
 
         match &mut *ftp {
-            FtpStream::Plain(s) => ftp_upload_impl!(s, local_path, remote_path, progress),
-            FtpStream::Secure(s) => ftp_upload_impl!(s, local_path, remote_path, progress),
+            FtpStream::Plain(s) => {
+                ftp_upload_impl!(s, local_path, remote_path, offset, progress, control, broken)
+            }
+            FtpStream::Secure(s) => {
+                ftp_upload_impl!(s, local_path, remote_path, offset, progress, control, broken)
+            }
         }
     }
 
