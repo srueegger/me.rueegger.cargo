@@ -200,19 +200,26 @@ impl MemoryProtocol {
         let step = if delay.is_some() { CHUNK } else { data.len().max(1) };
         let mut done = offset;
         throttle.report(done);
+        // Like the real protocols: stopping early reports what was written.
+        let stop = |throttle: &mut ProgressThrottle, done: u64, e: ProtocolError| {
+            throttle.finish(done);
+            Err(e)
+        };
         for (i, chunk) in data.chunks(step).enumerate() {
             if i > 0 {
                 if let Some(delay) = delay {
                     // Pause between steps, but wake up at once on a request.
                     if let Ok(interruption) = tokio::time::timeout(delay, control.interrupted()).await {
-                        return Err(ProtocolError::Interrupted(interruption));
+                        return stop(throttle, done, ProtocolError::Interrupted(interruption));
                     }
                 }
             }
             if let Some(interruption) = control.requested() {
-                return Err(ProtocolError::Interrupted(interruption));
+                return stop(throttle, done, ProtocolError::Interrupted(interruption));
             }
-            write(chunk)?;
+            if let Err(e) = write(chunk) {
+                return stop(throttle, done, e);
+            }
             done += chunk.len() as u64;
             throttle.report(done);
         }

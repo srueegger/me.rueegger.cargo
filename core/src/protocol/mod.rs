@@ -219,6 +219,11 @@ const INTERRUPT_CLEANUP_TIMEOUT: Duration = Duration::from_millis(500);
 /// never pick the request. A request arriving after the last chunk is written
 /// is ignored, the transfer counts as complete. The caller flushes or
 /// finalizes the writer and sends the final progress event.
+///
+/// When the copy stops early (error or interruption), one last progress
+/// event reports the bytes written completely so far. The queue uses it as
+/// the size its partial file can have at most (plus a chunk that may have
+/// been written in part).
 async fn copy_with_control<R, W>(
     reader: &mut R,
     writer: &mut W,
@@ -230,10 +235,31 @@ where
     R: tokio::io::AsyncRead + Unpin + ?Sized,
     W: tokio::io::AsyncWrite + Unpin + ?Sized,
 {
+    let mut done = offset;
+    match copy_chunks(reader, writer, &mut done, throttle, control).await {
+        Ok(()) => Ok(done),
+        Err(e) => {
+            throttle.finish(done);
+            Err(e)
+        }
+    }
+}
+
+/// The loop of `copy_with_control`; `done` counts the bytes written.
+async fn copy_chunks<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    done: &mut u64,
+    throttle: &mut ProgressThrottle,
+    control: &TransferControl,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + ?Sized,
+    W: tokio::io::AsyncWrite + Unpin + ?Sized,
+{
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let failed = |e: std::io::Error| ProtocolError::TransferFailed(e.to_string());
-    let mut done = offset;
     let mut buf = vec![0u8; CHUNK_SIZE];
     loop {
         let n = tokio::select! {
@@ -242,7 +268,7 @@ where
             interruption = control.interrupted() => return Err(ProtocolError::Interrupted(interruption)),
         };
         if n == 0 {
-            return Ok(done);
+            return Ok(());
         }
         if let Some(interruption) = control.requested() {
             return Err(ProtocolError::Interrupted(interruption));
@@ -252,8 +278,8 @@ where
             written = writer.write_all(&buf[..n]) => written.map_err(failed)?,
             interruption = control.interrupted() => return Err(ProtocolError::Interrupted(interruption)),
         }
-        done += n as u64;
-        throttle.report(done);
+        *done += n as u64;
+        throttle.report(*done);
     }
 }
 
