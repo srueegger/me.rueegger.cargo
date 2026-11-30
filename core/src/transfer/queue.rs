@@ -13,10 +13,10 @@
 //! tokio thread; frontends hop to their main thread themselves). When a
 //! destination exists, the queue asks the frontend through
 //! [`ConflictResolver`] unless an answer was remembered for the current
-//! round. A round ends when no item is `Queued` or `Active` any more
-//! (paused ones do not hold it open): then
-//! [`TransferObserver::queue_drained`] fires and the remembered answer is
-//! forgotten.
+//! round. A round ends when no item is `Queued`, `Active` or `Paused` any
+//! more: then [`TransferObserver::queue_drained`] fires and the remembered
+//! answer is forgotten. A round whose remaining items are all paused rests
+//! without draining; resuming them continues the same round.
 //!
 //! Items can be paused, resumed, cancelled and retried. A running transfer
 //! is stopped through its [`TransferControl`]; the worker then sets the new
@@ -71,8 +71,8 @@ pub trait TransferObserver: Send + Sync {
     fn item_added(&self, info: TransferInfo);
     fn status_changed(&self, id: TransferId, status: Status, error: Option<String>);
     fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>);
-    /// Nothing is `Queued` or `Active` any more. `summary` covers only this
-    /// round.
+    /// Nothing is `Queued`, `Active` or `Paused` any more. `summary` covers
+    /// only this round.
     fn queue_drained(&self, summary: QueueSummary);
     /// The item left the queue (`remove`, `clear_*`, `discard_inactive`).
     fn item_removed(&self, id: TransferId);
@@ -146,6 +146,8 @@ struct State {
     items: Vec<Entry>,
     /// A worker (`run`) is alive.
     running: bool,
+    /// A round started and has not drained yet.
+    round_open: bool,
     policy: Option<ConflictAction>,
     /// Results of the current round.
     round: QueueSummary,
@@ -262,6 +264,7 @@ impl TransferQueue {
             return;
         }
         state.running = true;
+        state.round_open = true;
         if let Some(timer) = state.idle_timer.take() {
             timer.abort();
         }
@@ -352,6 +355,7 @@ impl TransferQueue {
                     let queue = self.clone();
                     self.rt.spawn(async move { queue.clean_up_cancelled(id).await });
                 }
+                self.drain_if_done(&mut state);
                 true
             }
             Status::Active if entry.control.requested() != Some(Interruption::Cancel) => {
@@ -404,6 +408,7 @@ impl TransferQueue {
         }
         state.items.remove(index);
         self.observer.item_removed(id);
+        self.drain_if_done(&mut state);
         true
     }
 
@@ -438,12 +443,15 @@ impl TransferQueue {
         let mut state = self.state.lock().unwrap();
         let (gone, keep): (Vec<_>, Vec<_>) = state.items.drain(..).partition(|e| remove(e));
         state.items = keep;
-        gone.into_iter()
+        let ids = gone
+            .into_iter()
             .map(|e| {
                 self.observer.item_removed(e.info.id);
                 e.info.id
             })
-            .collect()
+            .collect();
+        self.drain_if_done(&mut state);
+        ids
     }
 
     /// Something is `Queued` or `Active`. Paused items do not count.
@@ -469,10 +477,9 @@ impl TransferQueue {
                     }
                     None => {
                         state.running = false;
-                        state.policy = None;
                         // Under the lock: a round started by a concurrent
                         // enqueue can only report after this one ended.
-                        self.observer.queue_drained(std::mem::take(&mut state.round));
+                        self.drain_if_done(&mut state);
                         self.arm_idle_timer(&mut state);
                         None
                     }
@@ -523,6 +530,22 @@ impl TransferQueue {
             state.items.remove(index);
             self.observer.item_removed(id);
         }
+    }
+
+    /// End the round if it is open, the worker stopped and nothing is
+    /// `Queued`, `Active` or `Paused`: report it once and forget the
+    /// remembered conflict answer.
+    fn drain_if_done(&self, state: &mut State) {
+        let busy = state
+            .items
+            .iter()
+            .any(|e| matches!(e.status(), Status::Queued | Status::Active | Status::Paused));
+        if state.running || !state.round_open || busy {
+            return;
+        }
+        state.round_open = false;
+        state.policy = None;
+        self.observer.queue_drained(std::mem::take(&mut state.round));
     }
 
     /// Start the timer that closes the transfer connection, replacing one
@@ -1009,6 +1032,15 @@ mod tests {
         fn download(&self, name: &str) -> TransferRequest {
             TransferRequest { filename: name.into(), local_path: self.local.join(name), remote_path: format!("/srv/{name}"), direction: Direction::Download }
         }
+        /// Wait until the worker stopped with nothing Queued or Active
+        /// (a round that rests on paused items does not drain).
+        fn wait_resting(&self) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while self.queue.state.lock().unwrap().running || self.queue.is_running() {
+                assert!(std::time::Instant::now() < deadline, "queue did not come to rest");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         fn wait_drained(&self) -> QueueSummary {
             self.drained.recv_timeout(Duration::from_secs(10)).expect("queue drained")
         }
@@ -1427,7 +1459,7 @@ mod tests {
         let ids = f.queue.enqueue(vec![f.download("big.bin")]);
         f.observer.wait_progress(ids[0]);
         assert!(f.queue.pause(ids[0]));
-        f.wait_drained();
+        f.wait_resting();
         assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Paused));
         let partial = std::fs::metadata(f.local.join("big.bin")).unwrap().len();
         assert!(partial > 0 && partial < BIG as u64, "partial file of {partial} bytes");
@@ -1488,7 +1520,7 @@ mod tests {
         let ids = f.queue.enqueue(vec![f.upload("big.bin", &pattern(BIG, 4))]);
         f.observer.wait_progress(ids[0]);
         assert!(f.queue.pause(ids[0]));
-        f.wait_drained();
+        f.wait_resting();
         assert!(f.server.file("/srv/big.bin").is_some(), "paused upload keeps its partial file");
         assert!(f.queue.cancel(ids[0]));
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1526,7 +1558,7 @@ mod tests {
         let ids = f.queue.enqueue(vec![f.upload("big.bin", &pattern(BIG, 6))]);
         f.observer.wait_progress(ids[0]);
         assert!(f.queue.pause(ids[0]));
-        f.wait_drained();
+        f.wait_resting();
         // Larger than the partial destination, so only the stamp tells.
         let changed = pattern(BIG + 4096, 9);
         f.local_file("big.bin", &changed);
@@ -1568,16 +1600,36 @@ mod tests {
     }
 
     #[test]
-    fn paused_items_do_not_block_drain() {
+    fn paused_items_delay_drain() {
         let f = fixture(slow_server(), vec![], None);
         let ids = f.queue.enqueue(vec![f.upload("a.bin", &pattern(64 * 1024, 1)), f.upload("b.bin", b"b")]);
         assert!(f.queue.pause(ids[1]));
-        let summary = f.wait_drained();
-        assert_eq!(summary.uploads_completed, 1);
-        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
-        assert_eq!(f.observer.final_status(ids[1]), Some((Status::Paused, None)));
+        f.observer.wait_for("a completed", |events| events.iter().any(|e| matches!(e, Event::Status(i, Status::Completed, _) if *i == ids[0])));
+        f.wait_resting();
+        assert!(f.drained.recv_timeout(Duration::from_millis(300)).is_err(), "drained while an item is paused");
         assert!(!f.queue.is_running());
         assert!(f.server.file("/srv/b.bin").is_none(), "a paused queued item never starts");
+
+        assert!(f.queue.resume(ids[1]));
+        let summary = f.wait_drained();
+        assert_eq!(summary.uploads_completed, 2, "one round covers both");
+        assert_eq!(f.observer.final_status(ids[1]), Some((Status::Completed, None)));
+        assert!(f.drained.recv_timeout(Duration::from_millis(300)).is_err(), "drained twice");
+    }
+
+    #[test]
+    fn discard_inactive_delivers_pending_drain() {
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("a.txt", b"a"), f.upload("p.txt", b"p")]);
+        assert!(f.queue.pause(ids[1]));
+        f.observer.wait_for("a completed", |events| events.iter().any(|e| matches!(e, Event::Status(i, Status::Completed, _) if *i == ids[0])));
+        f.wait_resting();
+        assert!(f.drained.recv_timeout(Duration::from_millis(300)).is_err(), "drained while an item is paused");
+        assert_eq!(f.queue.discard_inactive(), vec![ids[1]]);
+        let summary = f.drained.recv_timeout(Duration::from_secs(2)).expect("pending drain delivered");
+        assert_eq!(summary.uploads_completed, 1);
+        assert!(f.queue.discard_inactive().is_empty());
+        assert!(f.drained.recv_timeout(Duration::from_millis(300)).is_err(), "drained twice");
     }
 
     #[test]
@@ -1589,7 +1641,7 @@ mod tests {
         let mut paused = f.queue.pause_all();
         paused.sort_by_key(|i| i.0);
         assert_eq!(paused, ids);
-        f.wait_drained();
+        f.wait_resting();
         for id in &ids {
             assert_eq!(f.observer.final_status(*id).map(|s| s.0), Some(Status::Paused));
         }
@@ -1612,7 +1664,7 @@ mod tests {
         let paused = f.queue.enqueue(vec![f.upload("p.bin", &pattern(BIG, 1))]);
         f.observer.wait_progress(paused[0]);
         assert!(f.queue.pause(paused[0]));
-        f.wait_drained();
+        f.wait_resting();
         let partial = f.server.file("/srv/p.bin").expect("partial file");
 
         let active = f.queue.enqueue(vec![f.upload("a.bin", &pattern(BIG, 2))]);
@@ -1636,7 +1688,8 @@ mod tests {
         assert!(f.queue.pause(ids[1]));
         assert!(!f.queue.remove(ids[1]), "paused");
         assert!(f.queue.cancel(ids[0]));
-        f.wait_drained();
+        f.wait_resting();
+        assert!(f.drained.try_recv().is_err(), "the paused item keeps the round open");
         assert!(f.queue.remove(ids[0]));
         assert!(f.observer.events.lock().unwrap().contains(&Event::Removed(ids[0])));
         assert!(!f.queue.remove(ids[0]), "already removed");
