@@ -219,7 +219,7 @@ jobs:
   # and Linux builds keep running in parallel on every push.
   release-assets:
     name: Release assets
-    needs: [build, macos]
+    needs: [test, build, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
