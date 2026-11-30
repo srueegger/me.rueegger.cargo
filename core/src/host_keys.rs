@@ -356,10 +356,13 @@ pub trait HostKeyVerifier: Send + Sync {
     async fn verify(&self, host: &str, port: u16, key: &HostKey, status: HostKeyStatus) -> bool;
 }
 
-/// Accepts every key, unknown or changed, without asking. For tests; the
-/// frontends use it only until they ask the user.
+/// Accepts every key, unknown or changed, without asking. Only for tests
+/// and test connections (`test-support`); the frontends always ask the
+/// user.
+#[cfg(any(test, feature = "test-support"))]
 pub struct AcceptAll;
 
+#[cfg(any(test, feature = "test-support"))]
 #[async_trait]
 impl HostKeyVerifier for AcceptAll {
     async fn verify(&self, _host: &str, _port: u16, _key: &HostKey, _status: HostKeyStatus) -> bool {
