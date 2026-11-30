@@ -202,9 +202,11 @@ impl ProgressThrottle {
 /// Size of one copy step in the transfer loops.
 const CHUNK_SIZE: usize = 32 * 1024;
 
-/// How long cleaning up after an interruption (FTP `ABOR`, closing an SFTP
-/// handle) may take before the connection is given up.
-const INTERRUPT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long cleaning up after an interruption (reading the FTP transfer
+/// reply, closing an SFTP handle) may take before the connection (FTP) or the
+/// file handle (SFTP) is given up. Together with noticing the request this
+/// stays below the 1 s within which a pause or cancel must take effect.
+const INTERRUPT_CLEANUP_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Copies `reader` to `writer` until the end of `reader` and returns the bytes
 /// copied plus `offset`, the position the copy started at.

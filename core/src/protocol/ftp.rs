@@ -87,6 +87,14 @@ macro_rules! ftp_close_interrupted {
 macro_rules! ftp_download_impl {
     ($ftp:expr, $remote_path:expr, $local_path:expr, $offset:expr, $progress:expr, $control:expr, $broken:expr) => {{
         let total_bytes = $ftp.size($remote_path).await.ok().map(|s| s as u64);
+        // Servers accept REST past the end and send nothing, which would cut
+        // the local file to `offset` and report success.
+        if let Some(total) = total_bytes.filter(|&total| $offset > total) {
+            return Err(ProtocolError::TransferFailed(format!(
+                "offset {} beyond end of {} ({total} bytes)",
+                $offset, $remote_path
+            )));
+        }
 
         // The local file is only touched once the server has accepted RETR,
         // so a failed attempt keeps the partial file.

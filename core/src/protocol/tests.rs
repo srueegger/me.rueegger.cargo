@@ -378,6 +378,37 @@ fn cancel_returns_interrupted(config: ConnectionConfig, tag: &str) {
     });
 }
 
+/// Continuing a download past the end of the remote file (it shrank since
+/// the partial file was written) must fail and leave the local file alone.
+fn resume_download_beyond_remote_size_fails(config: ConnectionConfig, tag: &str) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let fx = Fixture::new(&config, tag).await;
+        let remote = fx.put("data.bin").await;
+        let dst = fx.local.join("download.bin");
+        let offset = LARGE as u64 + 4096;
+        std::fs::write(&dst, vec![1u8; offset as usize]).unwrap();
+
+        let result = fx.proto.download(&remote, &dst, offset, None, &TransferControl::new()).await;
+        assert!(matches!(result, Err(ProtocolError::TransferFailed(_))), "expected TransferFailed, got {result:?}");
+        assert_eq!(std::fs::metadata(&dst).unwrap().len(), offset, "local file changed");
+        fx.proto.list_dir(&fx.base).await.expect("list after refused resume");
+        fx.cleanup().await;
+    });
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn resume_download_beyond_remote_size_fails_ftp() {
+    resume_download_beyond_remote_size_fails(config(ProtocolType::Ftp, password()), "beyond-ftp");
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn resume_download_beyond_remote_size_fails_ftps() {
+    resume_download_beyond_remote_size_fails(config(ProtocolType::Ftps, password()), "beyond-ftps");
+}
+
 #[test]
 #[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
 fn resume_download_ftp() {
