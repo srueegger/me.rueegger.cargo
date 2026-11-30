@@ -161,7 +161,8 @@ impl TransferObserver for ObserverBridge {
     fn status_changed(&self, id: TransferId, status: Status, error: Option<String>) {
         self.0.status_changed(id.0, status.into(), error);
     }
-    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>) {
+    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>, _bytes_per_second: Option<u64>) {
+        // TODO(Task 8): forward the speed to `FfiTransferObserver::progress`.
         self.0.progress(id.0, bytes_transferred, total_bytes);
     }
     fn queue_drained(&self, summary: QueueSummary) {
@@ -178,7 +179,8 @@ struct ResolverBridge(Arc<dyn FfiConflictResolver>);
 
 #[async_trait::async_trait]
 impl ConflictResolver for ResolverBridge {
-    async fn resolve(&self, filename: &str) -> Option<ConflictResolution> {
+    async fn resolve(&self, filename: &str, _source_size: u64, _dest_size: Option<u64>) -> Option<ConflictResolution> {
+        // TODO(Task 8): pass the sizes on and offer `Resume`.
         self.0.resolve(filename.to_string()).await.map(Into::into)
     }
 }

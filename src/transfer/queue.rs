@@ -62,7 +62,7 @@ impl TransferObserver for ChannelBridge {
     fn status_changed(&self, id: TransferId, status: Status, error: Option<String>) {
         self.send(QueueEvent::Status(id, status, error));
     }
-    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>) {
+    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>, _bytes_per_second: Option<u64>) {
         self.send(QueueEvent::Progress(id, bytes_transferred, total_bytes));
     }
     fn queue_drained(&self, summary: QueueSummary) {
@@ -75,7 +75,7 @@ impl TransferObserver for ChannelBridge {
 
 #[async_trait::async_trait]
 impl ConflictResolver for ChannelBridge {
-    async fn resolve(&self, filename: &str) -> Option<ConflictResolution> {
+    async fn resolve(&self, filename: &str, _source_size: u64, _dest_size: Option<u64>) -> Option<ConflictResolution> {
         let (reply_tx, reply_rx) = async_channel::bounded(1);
         if !self.send(QueueEvent::Conflict(filename.to_string(), reply_tx)) {
             return None;

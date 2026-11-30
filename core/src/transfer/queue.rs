@@ -37,8 +37,8 @@ use std::time::Duration;
 use crate::connection::{runtime, ConnectionHandle};
 use crate::protocol::{Interruption, ProtocolError, TransferControl, TransferProgress};
 use crate::transfer::{
-    local_file_info, remote_file_exists, should_transfer, ConflictAction, ConflictResolution,
-    Direction, Status, TransferId, TransferRequest,
+    local_file_info, remote_file_exists, resume_offset, should_transfer, ConflictAction,
+    ConflictResolution, Direction, RateMeter, Status, TransferId, TransferRequest,
 };
 
 #[derive(Debug, Clone)]
@@ -70,7 +70,10 @@ pub struct QueueSummary {
 pub trait TransferObserver: Send + Sync {
     fn item_added(&self, info: TransferInfo);
     fn status_changed(&self, id: TransferId, status: Status, error: Option<String>);
-    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>);
+    /// `bytes_per_second` is the average over the last 5 seconds, `None`
+    /// during the first second of a transfer (or after it started over).
+    /// Events come at most every 100 ms, plus one when the transfer stops.
+    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>, bytes_per_second: Option<u64>);
     /// Nothing is `Queued`, `Active` or `Paused` any more. `summary` covers
     /// only this round.
     fn queue_drained(&self, summary: QueueSummary);
@@ -81,8 +84,12 @@ pub trait TransferObserver: Send + Sync {
 #[async_trait::async_trait]
 pub trait ConflictResolver: Send + Sync {
     /// Ask what to do with an existing destination. `None` (dialog closed)
-    /// skips the file and is not remembered.
-    async fn resolve(&self, filename: &str) -> Option<ConflictResolution>;
+    /// skips the file and is not remembered. `source_size` is 0 when the
+    /// source could not be inspected, `dest_size` `None` when the
+    /// destination could not. Offer [`ConflictAction::Resume`] only when
+    /// the destination is smaller than the source; the queue checks again
+    /// and overwrites when continuing is not safe.
+    async fn resolve(&self, filename: &str, source_size: u64, dest_size: Option<u64>) -> Option<ConflictResolution>;
 }
 
 /// Size and modification time of a file.
@@ -106,6 +113,10 @@ struct Written {
     /// Bytes the transfer reported as written completely (its last
     /// progress event; the protocols send one when they stop early).
     confirmed: u64,
+    /// The item's first write continued the file it found (conflict answer
+    /// `Resume`) instead of replacing it. `before` is then that file, which
+    /// is the user's, not the item's: the item only appends to it.
+    continued: bool,
 }
 
 /// Whose content a destination holds now.
@@ -126,6 +137,13 @@ impl Written {
         dest_path(self.direction, &self.local_path, &self.remote_path)
     }
 
+    /// A continued file that did not grow: the item appended nothing, even
+    /// if opening it to append changed its time (some servers do).
+    fn continued_untouched(&self, current: Fingerprint) -> bool {
+        let size = |f: Option<Fingerprint>| f.flatten().map(|(size, _)| size);
+        self.continued && current.is_some() && size(Some(current)) == size(self.before)
+    }
+
     fn owner(&self, current: Fingerprint) -> Owner {
         if self.after_stop.is_some_and(|stopped| stopped != current) {
             Owner::Foreign
@@ -141,7 +159,7 @@ impl Written {
             // unnoticed; the size and source checks of the resume are all
             // that guard it then.
             Owner::Foreign
-        } else if self.before == Some(current) {
+        } else if self.before == Some(current) || self.continued_untouched(current) {
             Owner::Untouched
         } else {
             Owner::Item
@@ -895,10 +913,14 @@ impl TransferQueue {
                     before: prepared.before,
                     after_stop: None,
                     confirmed: prepared.offset,
+                    continued: prepared.continued,
                 });
-                if prepared.offset == 0 {
-                    entry.source_stamp = prepared.stamp;
-                }
+                // The source this write starts from. A resume of the
+                // item's own file only goes ahead while the source still
+                // equals the stamp of its start, so this changes nothing
+                // then; a start from zero or a continued file the user had
+                // records it.
+                entry.source_stamp = prepared.stamp;
             }
             prepared
         };
@@ -907,8 +929,10 @@ impl TransferQueue {
         let observer = self.observer.clone();
         let forward = runtime().spawn(async move {
             let mut last = None;
+            let mut meter = RateMeter::new();
             while let Ok(p) = rx.recv().await {
-                observer.progress(id, p.bytes_transferred, p.total_bytes);
+                let rate = meter.sample(tokio::time::Instant::now(), p.bytes_transferred);
+                observer.progress(id, p.bytes_transferred, p.total_bytes, rate);
                 last = Some(p.bytes_transferred);
             }
             last
@@ -934,6 +958,7 @@ impl TransferQueue {
     async fn prepare_fresh(&self, conn: &ConnectionHandle, request: &TransferRequest) -> Result<Option<Prepared>, ProtocolError> {
         let mut local_path = request.local_path.clone();
         let mut remote_path = request.remote_path.clone();
+        let mut offset = 0;
         let existing = self.existing_destination(conn, request).await?;
         let stamp = self.source_info(conn, request).await;
         // What the destination is before the first write.
@@ -943,10 +968,11 @@ impl TransferQueue {
             Some((None, _)) => None,
         };
         if let Some((dest_size, dest_modified)) = existing {
+            let (source_size, source_modified) = stamp.unwrap_or((0, None));
             let remembered = self.state.lock().unwrap().policy;
             let action = match remembered {
                 Some(action) => action,
-                None => match self.resolver.resolve(&request.filename).await {
+                None => match self.resolver.resolve(&request.filename, source_size, dest_size).await {
                     Some(resolution) => {
                         if resolution.apply_to_queue {
                             self.state.lock().unwrap().policy = Some(resolution.action);
@@ -956,12 +982,17 @@ impl TransferQueue {
                     None => ConflictAction::Skip,
                 },
             };
-            let (source_size, source_modified) = stamp.unwrap_or((0, None));
             let dest = dest_path(request.direction, &local_path, &remote_path);
             let (proceed, new_dest) =
                 should_transfer(action, source_size, source_modified, dest_size, dest_modified, &dest);
             if !proceed {
                 return Ok(None);
+            }
+            if action == ConflictAction::Resume {
+                // Checked here as well, whatever the frontend offered, and
+                // per file under a remembered answer: when continuing is
+                // not safe the file is overwritten.
+                offset = resume_offset(source_size, source_modified, dest_size, dest_modified).unwrap_or(0);
             }
             if new_dest != dest {
                 // A free name: nothing is there yet.
@@ -972,7 +1003,7 @@ impl TransferQueue {
                 Direction::Download => local_path = PathBuf::from(new_dest),
             }
         }
-        Ok(Some(Prepared { local_path, remote_path, offset: 0, stamp, before }))
+        Ok(Some(Prepared { local_path, remote_path, offset, stamp, before, continued: offset > 0 }))
     }
 
     /// Restart of an item that wrote its destination: continue at the
@@ -980,7 +1011,8 @@ impl TransferQueue {
     /// not smaller than the source, or the source changed since the start
     /// (`started`). A destination someone else wrote since the item stopped
     /// is not the item's any more: then it starts like a new item, with the
-    /// conflict check. One the item never got to write is overwritten.
+    /// conflict check. One the item never got to write is overwritten,
+    /// unless the item was continuing it: then it is continued again.
     async fn prepare_resume(
         &self,
         conn: &ConnectionHandle,
@@ -1008,11 +1040,14 @@ impl TransferQueue {
                     }
                     return self.prepare_fresh(conn, request).await;
                 }
-                Owner::Untouched => 0,
+                // The item was about to replace this file.
+                Owner::Untouched if !written.continued => 0,
                 // Without knowing the file before the first write it may
                 // still be the user's old one: never append to it.
                 Owner::Item if written.before.is_none() => 0,
-                Owner::Item => match (current, stamp, started) {
+                // The item's partial file, or (continued) the file the
+                // user chose to continue, as the item found it.
+                Owner::Item | Owner::Untouched => match (current, stamp, started) {
                     (Some((dest, _)), Some(now), Some(then)) if now == then && dest < now.0 => dest,
                     _ => 0,
                 },
@@ -1024,6 +1059,7 @@ impl TransferQueue {
             offset,
             stamp,
             before: written.before,
+            continued: offset > 0 && written.continued,
         }))
     }
 
@@ -1079,6 +1115,8 @@ struct Prepared {
     stamp: Option<Stamp>,
     /// The destination before the item's first write (see `Written`).
     before: Option<Fingerprint>,
+    /// `offset` continues the file the user had (see `Written`).
+    continued: bool,
 }
 
 /// A local destination's fingerprint.
@@ -1151,6 +1189,8 @@ mod tests {
 
     struct RecordingObserver {
         events: Mutex<Vec<Event>>,
+        /// `bytes_per_second` of every progress event, in order.
+        rates: Mutex<Vec<(TransferId, Option<u64>)>>,
         drained: Mutex<mpsc::Sender<QueueSummary>>,
     }
 
@@ -1161,8 +1201,9 @@ mod tests {
         fn status_changed(&self, id: TransferId, status: Status, error: Option<String>) {
             self.events.lock().unwrap().push(Event::Status(id, status, error));
         }
-        fn progress(&self, id: TransferId, bytes_transferred: u64, _total: Option<u64>) {
+        fn progress(&self, id: TransferId, bytes_transferred: u64, _total: Option<u64>, bytes_per_second: Option<u64>) {
             self.events.lock().unwrap().push(Event::Progress(id, bytes_transferred));
+            self.rates.lock().unwrap().push((id, bytes_per_second));
         }
         fn queue_drained(&self, summary: QueueSummary) {
             let _ = self.drained.lock().unwrap().send(summary);
@@ -1218,13 +1259,16 @@ mod tests {
     struct ScriptedResolver {
         answers: Mutex<VecDeque<Option<ConflictResolution>>>,
         calls: AtomicUsize,
+        /// `(filename, source_size, dest_size)` of every question.
+        asked: Mutex<Vec<(String, u64, Option<u64>)>>,
         gate: Option<Arc<tokio::sync::Notify>>,
     }
 
     #[async_trait::async_trait]
     impl ConflictResolver for ScriptedResolver {
-        async fn resolve(&self, _filename: &str) -> Option<ConflictResolution> {
+        async fn resolve(&self, filename: &str, source_size: u64, dest_size: Option<u64>) -> Option<ConflictResolution> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            self.asked.lock().unwrap().push((filename.into(), source_size, dest_size));
             if let Some(gate) = &self.gate {
                 gate.notified().await;
             }
@@ -1253,8 +1297,8 @@ mod tests {
         let local = std::env::temp_dir().join(format!("cargo-queue-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&local).unwrap();
         let (tx, drained) = mpsc::channel();
-        let observer = Arc::new(RecordingObserver { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
-        let resolver = Arc::new(ScriptedResolver { answers: Mutex::new(answers.into()), calls: AtomicUsize::new(0), gate });
+        let observer = Arc::new(RecordingObserver { events: Mutex::new(Vec::new()), rates: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
+        let resolver = Arc::new(ScriptedResolver { answers: Mutex::new(answers.into()), calls: AtomicUsize::new(0), asked: Mutex::new(Vec::new()), gate });
         let browse = server.connected_handle().expect("browse connection");
         let conn = Arc::new(ConnectionHandle::from_protocol_with_factory(Box::new(browse), "t".into(), "/".into(), factory));
         let queue = TransferQueue::new(conn, observer.clone(), resolver.clone());
@@ -1347,6 +1391,79 @@ mod tests {
                 assert_eq!(f.server.file("/srv/a (1).txt").as_deref(), Some(&b"new"[..]));
             }
         }
+    }
+
+    /// A source of `len` bytes that tells every position apart.
+    fn source_data(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    #[test]
+    fn conflict_resume_appends() {
+        let data = source_data(10_000);
+        // Upload: the server holds the first 4000 bytes, written after the
+        // local source (which is written now).
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/up.bin", &data[..4000], FUTURE).with_file("/srv/down.bin", &data, 1);
+        let f = fixture(server, vec![answer(ConflictAction::Resume, false), answer(ConflictAction::Resume, false)], None);
+        // Download: the local file holds the first 3000 bytes, written now,
+        // after the remote source (mtime 1).
+        f.local_file("down.bin", &data[..3000]);
+        let ids = f.queue.enqueue(vec![f.upload("up.bin", &data), f.download("down.bin")]);
+        f.wait_drained();
+
+        for id in &ids {
+            assert_eq!(f.observer.final_status(*id), Some((Status::Completed, None)));
+        }
+        assert_eq!(f.server.file("/srv/up.bin").as_deref(), Some(&data[..]));
+        assert_eq!(std::fs::read(f.local.join("down.bin")).unwrap(), data);
+        // Continued, not sent again: progress starts at the existing size.
+        assert_eq!(f.observer.first_progress_after_start(ids[0], 0), Some(4000));
+        assert_eq!(f.observer.first_progress_after_start(ids[1], 0), Some(3000));
+        let asked = f.resolver.asked.lock().unwrap().clone();
+        assert_eq!(asked, vec![("up.bin".into(), 10_000, Some(4000)), ("down.bin".into(), 10_000, Some(3000))]);
+    }
+
+    #[test]
+    fn conflict_resume_for_all_overwrites_older_partial() {
+        let data = source_data(10_000);
+        // new.bin: a partial copy, newer than the source: continued.
+        // old.bin: smaller but older than the source, i.e. an old version
+        // whose bytes differ: continuing it would give a wrong file.
+        let server = MemoryProtocol::new()
+            .with_dir("/srv")
+            .with_file("/srv/new.bin", &data[..4000], FUTURE)
+            .with_file("/srv/old.bin", &vec![0xAA; 4000], 1);
+        let f = fixture(server, vec![answer(ConflictAction::Resume, true)], None);
+        let ids = f.queue.enqueue(vec![f.upload("new.bin", &data), f.upload("old.bin", &data)]);
+        f.wait_drained();
+
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1, "the answer counts for the whole round");
+        for id in &ids {
+            assert_eq!(f.observer.final_status(*id), Some((Status::Completed, None)));
+        }
+        assert_eq!(f.server.file("/srv/new.bin").as_deref(), Some(&data[..]));
+        assert_eq!(f.server.file("/srv/old.bin").as_deref(), Some(&data[..]));
+        assert_eq!(f.observer.first_progress_after_start(ids[0], 0), Some(4000));
+        assert_eq!(f.observer.first_progress_after_start(ids[1], 0), Some(0), "the older file is overwritten from the start");
+    }
+
+    #[test]
+    fn progress_reports_speed() {
+        // 64 steps of 4 KB at 30 ms: about 2 s.
+        let server = MemoryProtocol::new().with_dir("/srv");
+        server.set_chunk_delay(Duration::from_millis(30));
+        let f = fixture(server, vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &vec![1u8; 256 * 1024])]);
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+
+        let rates = f.observer.rates.lock().unwrap().clone();
+        assert!(rates.iter().all(|(id, _)| *id == ids[0]));
+        assert_eq!(rates.first().map(|r| r.1), Some(None), "no speed at the start");
+        let speeds: Vec<u64> = rates.iter().filter_map(|r| r.1).collect();
+        assert!(!speeds.is_empty(), "a speed after more than a second: {rates:?}");
+        // At most 4 KB per 30 ms, about 136 KB/s; never more than the size.
+        assert!(speeds.iter().all(|s| *s > 0 && *s < 256 * 1024), "{speeds:?}");
     }
 
     #[test]
@@ -1807,6 +1924,53 @@ mod tests {
         f.wait_drained();
         assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
         assert_eq!(f.server.file("/srv/big.bin").unwrap(), changed);
+    }
+
+    #[test]
+    fn conflict_resume_then_pause_and_resume_continues() {
+        let data = pattern(BIG, 8);
+        let f = fixture(slow_server().with_file("/srv/big.bin", &data, 1), vec![answer(ConflictAction::Resume, false)], None);
+        // The user's partial copy, newer than the source.
+        f.local_file("big.bin", &data[..8192]);
+        let ids = f.queue.enqueue(vec![f.download("big.bin")]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.pause(ids[0]));
+        f.wait_resting();
+        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Paused));
+
+        assert!(f.queue.resume(ids[0]));
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert_eq!(std::fs::read(f.local.join("big.bin")).unwrap(), data);
+        assert_eq!(f.observer.first_progress_after_start(ids[0], 0), Some(8192));
+        // Paused before or after appending: either way it goes on from
+        // what is there, never from zero.
+        let first = f.observer.first_progress_after_start(ids[0], 1).expect("progress after resume");
+        assert!(first >= 8192, "resumed transfer started at {first}");
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn continued_file_is_the_users_until_it_grows() {
+        let written = |continued| Written {
+            direction: Direction::Download,
+            local_path: PathBuf::from("/tmp/x"),
+            remote_path: "/srv/x".into(),
+            before: Some(Some((4000, Some(5)))),
+            after_stop: None,
+            confirmed: 4000,
+            continued,
+        };
+        // Opened to append, nothing written, but the time changed.
+        assert_eq!(written(true).owner(Some((4000, Some(9)))), Owner::Untouched);
+        assert_eq!(written(true).owner(Some((4000, Some(5)))), Owner::Untouched);
+        let mut grown = written(true);
+        grown.confirmed = 6000;
+        assert_eq!(grown.owner(Some((6000, Some(9)))), Owner::Item);
+        // A file the item replaced is its own as soon as it changed.
+        assert_eq!(written(false).owner(Some((4000, Some(9)))), Owner::Item);
+        // Gone is not untouched.
+        assert_eq!(written(true).owner(None), Owner::Item);
     }
 
     #[test]
