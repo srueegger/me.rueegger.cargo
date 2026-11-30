@@ -36,6 +36,11 @@ pub enum ProtocolError {
     #[error("Path not found: {0}")]
     NotFound(String),
 
+    /// The SFTP server key was unknown or changed, and the user did not
+    /// trust it.
+    #[error("Server key not confirmed")]
+    HostKeyRejected,
+
     #[error("Timeout: {0}")]
     Timeout(String),
 

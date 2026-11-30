@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+use crate::host_keys::HostKeyVerifier;
 use crate::protocol::{
     ConnectionConfig, ProgressSender, ProgressThrottle, Protocol, ProtocolError, ProtocolType,
     RemoteEntry, Result, TransferControl,
@@ -160,7 +161,7 @@ impl MemoryProtocol {
 
 #[async_trait]
 impl Protocol for MemoryProtocol {
-    async fn connect(&mut self, _config: &ConnectionConfig) -> Result<()> {
+    async fn connect(&mut self, _config: &ConnectionConfig, _verifier: Arc<dyn HostKeyVerifier>) -> Result<()> {
         self.online().map(|_| ())
     }
 

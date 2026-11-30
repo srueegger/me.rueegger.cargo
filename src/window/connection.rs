@@ -6,6 +6,7 @@ use libadwaita as adw;
 use gettextrs::gettext;
 
 use cargo_core::connection::ConnectionHandle;
+use cargo_core::host_keys::AcceptAll;
 use crate::file_panel::PanelMode;
 use cargo_core::sites::SiteProfile;
 
@@ -62,7 +63,8 @@ impl CargoWindow {
         let window_weak = self.downgrade();
 
         glib::spawn_future_local(async move {
-            match ConnectionHandle::connect(config).await {
+            // Every server key is accepted until the host key dialog exists.
+            match ConnectionHandle::connect(config, Arc::new(AcceptAll)).await {
                 Ok(handle) => {
                     let Some(window) = window_weak.upgrade() else {
                         return;

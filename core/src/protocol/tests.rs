@@ -19,13 +19,18 @@
 //! `CARGO_IT_KEY` (path to an unencrypted private key accepted by the user)
 //! additionally enables the SFTP key-file test.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+
+use super::sftp::SftpProtocol;
 use super::{
     AuthMethod, ConnectionConfig, Interruption, ProgressSender, Protocol, ProtocolError, ProtocolType,
     TransferControl, TransferProgress, create_protocol,
 };
+use crate::host_keys::{AcceptAll, HostKey, HostKeyStatus, HostKeyVerifier, KnownHosts};
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set for integration tests"))
@@ -51,13 +56,30 @@ fn scratch_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// A protocol for the tests. SFTP keeps the server keys it learns in a
+/// scratch `known_hosts`, never in the user's files.
+fn new_protocol(protocol: ProtocolType) -> Box<dyn Protocol> {
+    match protocol {
+        ProtocolType::Sftp => Box::new(sftp_with(&scratch_dir("known-hosts").join("known_hosts"))),
+        _ => create_protocol(protocol),
+    }
+}
+
+fn sftp_with(known_hosts: &Path) -> SftpProtocol {
+    SftpProtocol::with_known_hosts(KnownHosts::with_paths(known_hosts.to_path_buf(), vec![]))
+}
+
+fn accept_all() -> Arc<dyn HostKeyVerifier> {
+    Arc::new(AcceptAll)
+}
+
 /// Runs the full file workflow the UI relies on: list, mkdir, upload with
 /// progress, download, rename, chmod, delete.
 fn roundtrip(config: ConnectionConfig, tag: &str) {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        let mut proto = create_protocol(config.protocol);
-        proto.connect(&config).await.expect("connect");
+        let mut proto = new_protocol(config.protocol);
+        proto.connect(&config, accept_all()).await.expect("connect");
 
         let home = proto.get_current_dir().await.expect("pwd");
         let base = format!("{}/it-{tag}-{}", home.trim_end_matches('/'), uuid::Uuid::new_v4());
@@ -153,8 +175,8 @@ fn ftp_connection_survives_failed_download() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let config = config(ProtocolType::Ftp, password());
-        let mut proto = create_protocol(ProtocolType::Ftp);
-        proto.connect(&config).await.expect("connect");
+        let mut proto = new_protocol(ProtocolType::Ftp);
+        proto.connect(&config, accept_all()).await.expect("connect");
         let home = proto.get_current_dir().await.expect("pwd");
         let local = scratch_dir("ftp-fail");
         let src = local.join("x.bin");
@@ -182,8 +204,8 @@ fn wrong_password_is_rejected() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     for protocol in [ProtocolType::Ftp, ProtocolType::Sftp] {
         let config = config(protocol, AuthMethod::Password("definitely-wrong".into()));
-        let mut proto = create_protocol(protocol);
-        let result = rt.block_on(proto.connect(&config));
+        let mut proto = new_protocol(protocol);
+        let result = rt.block_on(proto.connect(&config, accept_all()));
         assert!(result.is_err(), "{protocol} accepted a wrong password");
     }
 }
@@ -208,8 +230,8 @@ struct Fixture {
 
 impl Fixture {
     async fn new(config: &ConnectionConfig, tag: &str) -> Self {
-        let mut proto = create_protocol(config.protocol);
-        proto.connect(config).await.expect("connect");
+        let mut proto = new_protocol(config.protocol);
+        proto.connect(config, accept_all()).await.expect("connect");
         let home = proto.get_current_dir().await.expect("pwd");
         let base = format!("{}/it-{tag}-{}", home.trim_end_matches('/'), uuid::Uuid::new_v4());
         proto.mkdir(&base).await.expect("mkdir");
@@ -473,4 +495,122 @@ fn cancel_returns_interrupted_ftps() {
 #[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
 fn cancel_returns_interrupted_sftp() {
     cancel_returns_interrupted(config(ProtocolType::Sftp, password()), "cancel-sftp");
+}
+
+// SFTP server keys. Each test starts with its own empty `known_hosts`.
+
+/// Answers every question with `answer` and records it.
+struct CountingVerifier {
+    answer: bool,
+    asked: Mutex<Vec<(String, u16, HostKey, HostKeyStatus)>>,
+}
+
+impl CountingVerifier {
+    fn new(answer: bool) -> Arc<Self> {
+        Arc::new(Self { answer, asked: Mutex::new(Vec::new()) })
+    }
+
+    fn asked(&self) -> Vec<(String, u16, HostKey, HostKeyStatus)> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl HostKeyVerifier for CountingVerifier {
+    async fn verify(&self, host: &str, port: u16, key: &HostKey, status: HostKeyStatus) -> bool {
+        self.asked.lock().unwrap().push((host.to_string(), port, key.clone(), status));
+        self.answer
+    }
+}
+
+fn sftp_config() -> ConnectionConfig {
+    config(ProtocolType::Sftp, password())
+}
+
+/// Connects with a fresh protocol on `known_hosts` and disconnects again.
+async fn sftp_connect(known_hosts: &Path, verifier: Arc<CountingVerifier>) -> super::Result<()> {
+    let mut proto = sftp_with(known_hosts);
+    proto.connect(&sftp_config(), verifier).await?;
+    proto.list_dir(&proto.get_current_dir().await.expect("pwd")).await.expect("list");
+    proto.disconnect().await.expect("disconnect");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn sftp_first_connect_asks_unknown() {
+    let dir = scratch_dir("hostkey-first");
+    let known_hosts = dir.join("cargo").join("known_hosts");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let verifier = CountingVerifier::new(true);
+    rt.block_on(sftp_connect(&known_hosts, verifier.clone())).expect("connect");
+
+    let asked = verifier.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let (host, port, key, status) = &asked[0];
+    let config = sftp_config();
+    assert_eq!((host.as_str(), *port), (config.host.as_str(), config.port));
+    assert_eq!(*status, HostKeyStatus::Unknown);
+    assert!(key.fingerprint.starts_with("SHA256:"), "{key:?}");
+    assert!(!key.key_type.is_empty());
+    let stored = std::fs::read_to_string(&known_hosts).expect("key learned");
+    assert!(stored.starts_with(&format!("{} {} ", config.host, key.key_type)), "{stored}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn sftp_second_connect_does_not_ask() {
+    let dir = scratch_dir("hostkey-second");
+    let known_hosts = dir.join("known_hosts");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(sftp_connect(&known_hosts, CountingVerifier::new(true))).expect("first connect");
+
+    let verifier = CountingVerifier::new(false);
+    rt.block_on(sftp_connect(&known_hosts, verifier.clone())).expect("second connect");
+    assert!(verifier.asked().is_empty(), "{:?}", verifier.asked());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn sftp_changed_key_asks_changed() {
+    let dir = scratch_dir("hostkey-changed");
+    let known_hosts = dir.join("known_hosts");
+    // A key the server certainly does not have.
+    let other_key = include_str!("../../testdata/host_keys/ed25519_a.pub").trim();
+    let config = sftp_config();
+    assert_eq!(config.port, 22);
+    std::fs::write(&known_hosts, format!("{} {other_key}\n", config.host)).unwrap();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let verifier = CountingVerifier::new(true);
+    rt.block_on(sftp_connect(&known_hosts, verifier.clone())).expect("connect");
+    let asked = verifier.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].3, HostKeyStatus::Changed);
+
+    // Trusting the new key replaced the old entry.
+    let stored = std::fs::read_to_string(&known_hosts).unwrap();
+    assert!(!stored.contains(other_key), "{stored}");
+    assert_eq!(stored.lines().count(), 1, "{stored}");
+    let verifier = CountingVerifier::new(false);
+    rt.block_on(sftp_connect(&known_hosts, verifier.clone())).expect("connect after replace");
+    assert!(verifier.asked().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs a server, see scripts/vm-protocol-test.sh"]
+fn sftp_rejected_key_fails() {
+    let dir = scratch_dir("hostkey-rejected");
+    let known_hosts = dir.join("known_hosts");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let verifier = CountingVerifier::new(false);
+    let result = rt.block_on(sftp_connect(&known_hosts, verifier.clone()));
+    assert!(matches!(result, Err(ProtocolError::HostKeyRejected)), "{result:?}");
+    assert_eq!(result.unwrap_err().to_string(), "Server key not confirmed");
+    assert_eq!(verifier.asked().len(), 1);
+    assert!(!known_hosts.exists(), "a rejected key must not be stored");
+    let _ = std::fs::remove_dir_all(&dir);
 }

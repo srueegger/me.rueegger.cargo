@@ -9,6 +9,7 @@
 use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use russh::keys::*;
@@ -23,6 +24,7 @@ use super::{
     Protocol, ProtocolError, ProtocolType, RemoteEntry, Result, TransferControl,
     copy_with_control, open_download_target, open_upload_source,
 };
+use crate::host_keys::{self, HostKeyStatus, HostKeyVerifier, KnownHosts};
 
 fn transfer_failed(e: impl std::fmt::Display) -> ProtocolError {
     ProtocolError::TransferFailed(e.to_string())
@@ -40,16 +42,51 @@ async fn close_interrupted(mut file: File) {
     }
 }
 
-struct SshHandler;
+/// Checks the server key against `known_hosts` and asks the verifier about
+/// unknown and changed keys.
+struct SshHandler {
+    host: String,
+    port: u16,
+    known_hosts: KnownHosts,
+    verifier: Arc<dyn HostKeyVerifier>,
+    /// Set when the verifier said no, so `connect` can tell this apart from
+    /// other handshake failures.
+    rejected: Arc<AtomicBool>,
+}
 
 impl russh::client::Handler for SshHandler {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &PublicKeyOrCertificate,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
-        // TODO: Implement known_hosts verification
+        // A host certificate is checked by the public key it contains; its
+        // signing authority is not evaluated.
+        let key = match server_public_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            PublicKeyOrCertificate::Certificate(cert) => PublicKey::from(cert.public_key().clone()),
+        };
+        let status = self.known_hosts.check(&self.host, self.port, &key);
+        if status == HostKeyStatus::Known {
+            return Ok(true);
+        }
+
+        let shown = host_keys::fingerprint(&key);
+        if !self.verifier.verify(&self.host, self.port, &shown, status.clone()).await {
+            self.rejected.store(true, Ordering::SeqCst);
+            return Ok(false);
+        }
+        let stored = if status == HostKeyStatus::Changed {
+            self.known_hosts.replace(&self.host, self.port, &key)
+        } else {
+            self.known_hosts.learn(&self.host, self.port, &key)
+        };
+        // The user trusted the key, so the connection goes on. If it could
+        // not be stored, the user is asked again on the next connection.
+        if let Err(e) = stored {
+            log::warn!("Cannot store the server key of {}: {e}", self.host);
+        }
         Ok(true)
     }
 }
@@ -58,13 +95,20 @@ impl russh::client::Handler for SshHandler {
 pub struct SftpProtocol {
     session: Option<Arc<Mutex<russh::client::Handle<SshHandler>>>>,
     sftp: Option<Arc<Mutex<SftpSession>>>,
+    known_hosts: KnownHosts,
 }
 
 impl SftpProtocol {
+    /// Checks server keys against the default `known_hosts` files.
     pub fn new() -> Self {
+        Self::with_known_hosts(KnownHosts::default_paths())
+    }
+
+    pub fn with_known_hosts(known_hosts: KnownHosts) -> Self {
         Self {
             session: None,
             sftp: None,
+            known_hosts,
         }
     }
 
@@ -77,13 +121,26 @@ impl SftpProtocol {
 
 #[async_trait]
 impl Protocol for SftpProtocol {
-    async fn connect(&mut self, config: &ConnectionConfig) -> Result<()> {
+    async fn connect(&mut self, config: &ConnectionConfig, verifier: Arc<dyn HostKeyVerifier>) -> Result<()> {
         let ssh_config = Arc::new(russh::client::Config::default());
-        let handler = SshHandler;
+        let rejected = Arc::new(AtomicBool::new(false));
+        let handler = SshHandler {
+            host: config.host.clone(),
+            port: config.port,
+            known_hosts: self.known_hosts.clone(),
+            verifier,
+            rejected: rejected.clone(),
+        };
 
         let mut session = russh::client::connect(ssh_config, config.address(), handler)
             .await
-            .map_err(|e| ProtocolError::ConnectionFailed(e.to_string()))?;
+            .map_err(|e| {
+                if rejected.load(Ordering::SeqCst) {
+                    ProtocolError::HostKeyRejected
+                } else {
+                    ProtocolError::ConnectionFailed(e.to_string())
+                }
+            })?;
 
         // Authenticate based on method
         let authenticated = match &config.auth {

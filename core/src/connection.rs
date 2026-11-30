@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex as TokioMutex;
 
+use crate::host_keys::HostKeyVerifier;
 use crate::protocol::{
     self, ConnectionConfig, ProgressSender, Protocol, ProtocolError, RemoteEntry, TransferControl,
 };
@@ -38,7 +39,11 @@ pub struct ConnectionHandle {
 
 impl ConnectionHandle {
     /// Connect to a remote server. Await it from the frontend's executor.
-    pub async fn connect(config: ConnectionConfig) -> Result<Self, ProtocolError> {
+    /// `verifier` decides about SFTP server keys that are not known.
+    pub async fn connect(
+        config: ConnectionConfig,
+        verifier: Arc<dyn HostKeyVerifier>,
+    ) -> Result<Self, ProtocolError> {
         let rt = runtime();
         let handle = rt.handle().clone();
 
@@ -51,7 +56,7 @@ impl ConnectionHandle {
         let config_clone = config.clone();
         handle.spawn(async move {
             let mut proto = protocol::create_protocol(config_clone.protocol);
-            let result = proto.connect(&config_clone).await.map(|()| proto);
+            let result = proto.connect(&config_clone, verifier).await.map(|()| proto);
             let _ = tx.send(result).await;
         });
 

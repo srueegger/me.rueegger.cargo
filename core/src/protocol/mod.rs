@@ -22,6 +22,8 @@ use tokio::sync::Notify;
 
 pub use error::{ProtocolError, Result};
 
+use crate::host_keys::HostKeyVerifier;
+
 /// Supported protocol types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtocolType {
@@ -304,8 +306,9 @@ async fn open_upload_source(path: &Path, offset: u64) -> Result<(tokio::fs::File
 /// The trait is object-safe and can be used as `Box<dyn Protocol>`.
 #[async_trait]
 pub trait Protocol: Send + Sync {
-    /// Connect to the remote server.
-    async fn connect(&mut self, config: &ConnectionConfig) -> Result<()>;
+    /// Connect to the remote server. SFTP asks `verifier` about a server key
+    /// that is not known; FTP and FTPS ignore it.
+    async fn connect(&mut self, config: &ConnectionConfig, verifier: Arc<dyn HostKeyVerifier>) -> Result<()>;
 
     /// Disconnect from the remote server.
     async fn disconnect(&mut self) -> Result<()>;

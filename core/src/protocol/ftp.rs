@@ -19,6 +19,7 @@ use super::{
     ProtocolError, ProtocolType, RemoteEntry, Result, TransferControl, copy_with_control,
     open_download_target, open_upload_source,
 };
+use crate::host_keys::HostKeyVerifier;
 
 /// Wrapper to handle both plain FTP and FTPS (TLS) connections.
 /// Both variants share the same suppaftp API but differ in the
@@ -256,7 +257,7 @@ impl FtpProtocol {
 
 #[async_trait]
 impl Protocol for FtpProtocol {
-    async fn connect(&mut self, config: &ConnectionConfig) -> Result<()> {
+    async fn connect(&mut self, config: &ConnectionConfig, _verifier: Arc<dyn HostKeyVerifier>) -> Result<()> {
         let address = config.address();
 
         let mut stream = if config.protocol == ProtocolType::Ftps {

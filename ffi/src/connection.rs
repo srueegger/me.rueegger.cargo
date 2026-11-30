@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cargo_core::connection::{runtime, ConnectionHandle};
+use cargo_core::host_keys::AcceptAll;
 use cargo_core::protocol::TransferControl;
 use cargo_core::sites::SiteProfile;
 use cargo_core::transfer::Selection;
@@ -42,7 +43,8 @@ impl FfiConnection {
     #[uniffi::constructor]
     pub async fn connect(site: FfiSite, secret: Option<String>) -> Result<Arc<Self>, FfiError> {
         let config = SiteProfile::from(site).to_connection_config(secret);
-        let handle = ConnectionHandle::connect(config).await?;
+        // Every server key is accepted until the host key dialog exists.
+        let handle = ConnectionHandle::connect(config, Arc::new(AcceptAll)).await?;
         Ok(Arc::new(Self { handle: Arc::new(handle) }))
     }
 
