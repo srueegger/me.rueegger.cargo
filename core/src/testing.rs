@@ -39,6 +39,7 @@ struct State {
     /// Transfers that still fail before touching any file.
     failing_transfers: usize,
     delete_delay: Option<Duration>,
+    delete_fails: bool,
     connects: usize,
     /// Handles get ascending ids; those below `dropped_below` lost their
     /// connection without knowing it (`drop_connections`).
@@ -171,6 +172,11 @@ impl MemoryProtocol {
     /// Deleting a file waits this long first.
     pub fn set_delete_delay(&self, delay: Duration) {
         self.state.lock().unwrap().delete_delay = Some(delay);
+    }
+
+    /// Deleting files fails while set, like a server without the right.
+    pub fn set_delete_fails(&self, fails: bool) {
+        self.state.lock().unwrap().delete_fails = fails;
     }
 
     fn injected_failure(&self) -> Result<()> {
@@ -407,6 +413,9 @@ impl Protocol for MemoryProtocol {
             tokio::time::sleep(delay).await;
         }
         let mut state = self.online()?;
+        if state.delete_fails {
+            return Err(ProtocolError::FileOperation(format!("permission denied: {path}")));
+        }
         match state.nodes.get(path) {
             Some(Node::File { .. }) => { state.nodes.remove(path); Ok(()) }
             _ => Err(ProtocolError::FileOperation(format!("no such file: {path}"))),
