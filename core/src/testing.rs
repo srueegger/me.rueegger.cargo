@@ -427,10 +427,12 @@ mod tests {
     }
 
     fn stops_on(interruption: Interruption) {
-        const SIZE: usize = 64 * 1024;
+        // 64 steps of 4 KB at 20 ms take about 1.3 s, far longer than the
+        // 30 ms until the trigger, even on a loaded machine.
+        const SIZE: usize = 256 * 1024;
         let data: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8).collect();
         let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/big.bin", &data, 100);
-        server.set_chunk_delay(Duration::from_millis(10));
+        server.set_chunk_delay(Duration::from_millis(20));
         let dir = scratch();
         let local = dir.join("big.bin");
         let control = TransferControl::new();
@@ -464,9 +466,9 @@ mod tests {
 
     #[test]
     fn memory_upload_stops_on_cancel() {
-        let data = vec![7u8; 64 * 1024];
+        let data = vec![7u8; 256 * 1024];
         let server = MemoryProtocol::new().with_dir("/srv");
-        server.set_chunk_delay(Duration::from_millis(10));
+        server.set_chunk_delay(Duration::from_millis(20));
         let dir = scratch();
         let local = dir.join("big.bin");
         std::fs::write(&local, &data).unwrap();
@@ -477,7 +479,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
             trigger.cancel();
         });
+        let started = std::time::Instant::now();
         let result = rt.block_on(server.upload(&local, "/srv/big.bin", 0, None, &control));
+        assert!(started.elapsed() < Duration::from_secs(1), "took {:?}", started.elapsed());
         assert!(matches!(result, Err(ProtocolError::Interrupted(Interruption::Cancel))), "{result:?}");
         let len = server.file("/srv/big.bin").map(|d| d.len()).unwrap_or(0);
         assert!(len > 0 && len < data.len(), "partial length {len}");
