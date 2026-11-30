@@ -86,8 +86,18 @@ impl CargoApplication {
     }
 
     fn setup_gactions(&self) {
+        // Closing the windows asks first while transfers are running; the
+        // application ends with the last window once nothing holds it.
         let quit_action = gio::ActionEntry::builder("quit")
-            .activate(move |app: &Self, _, _| app.quit())
+            .activate(move |app: &Self, _, _| {
+                let windows = app.windows();
+                if windows.is_empty() {
+                    app.quit();
+                }
+                for window in windows {
+                    window.close();
+                }
+            })
             .build();
         let about_action = gio::ActionEntry::builder("about")
             .activate(move |app: &Self, _, _| app.show_about())

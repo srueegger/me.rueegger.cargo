@@ -8,6 +8,8 @@
 
 use thiserror::Error;
 
+use super::Interruption;
+
 #[derive(Error, Debug)]
 pub enum ProtocolError {
     #[error("Connection failed: {0}")]
@@ -34,8 +36,22 @@ pub enum ProtocolError {
     #[error("Path not found: {0}")]
     NotFound(String),
 
+    /// The SFTP server key was unknown or changed, and the user did not
+    /// trust it.
+    #[error("Server key not confirmed")]
+    HostKeyRejected,
+
+    /// The SFTP server key is marked `@revoked` in a `known_hosts` file. It
+    /// is refused without asking.
+    #[error("Server key revoked")]
+    HostKeyRevoked,
+
     #[error("Timeout: {0}")]
     Timeout(String),
+
+    /// The transfer stopped because its `TransferControl` asked for it.
+    #[error("Transfer interrupted")]
+    Interrupted(Interruption),
 
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),

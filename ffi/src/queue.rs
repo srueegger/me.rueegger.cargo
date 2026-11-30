@@ -31,6 +31,8 @@ pub enum FfiStatus {
     Completed,
     Failed,
     Skipped,
+    Paused,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -40,6 +42,8 @@ pub enum FfiConflictAction {
     OverwriteIfNewer,
     Skip,
     Rename,
+    /// Continue a partial destination; the core overwrites when that is unsafe.
+    Resume,
 }
 
 /// One selected entry in a file list, before folders are expanded.
@@ -91,7 +95,10 @@ pub trait FfiTransferObserver: Send + Sync {
     /// A new item was queued (its status is `Queued`).
     fn item_added(&self, id: u64, request: FfiTransferRequest);
     fn status_changed(&self, id: u64, status: FfiStatus, error: Option<String>);
-    fn progress(&self, id: u64, bytes_transferred: u64, total_bytes: Option<u64>);
+    /// `bytes_per_second` is `None` until a speed is known.
+    fn progress(&self, id: u64, bytes_transferred: u64, total_bytes: Option<u64>, bytes_per_second: Option<u64>);
+    /// An item left the queue (removed, cleared or discarded).
+    fn item_removed(&self, id: u64);
     /// No queued item is left. `summary` covers only this round.
     fn queue_drained(&self, summary: FfiSummary);
 }
@@ -100,8 +107,9 @@ pub trait FfiTransferObserver: Send + Sync {
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait FfiConflictResolver: Send + Sync {
+    /// `dest_size` is `None` when the destination size is unknown.
     /// `None` (dialog closed) skips the file and is not remembered.
-    async fn resolve(&self, filename: String) -> Option<FfiConflictAnswer>;
+    async fn resolve(&self, filename: String, source_size: u64, dest_size: Option<u64>) -> Option<FfiConflictAnswer>;
 }
 
 /// Sequential transfer queue for one connection.
@@ -136,14 +144,71 @@ impl FfiTransferQueue {
         ids(self.queue.enqueue_front(requests.into_iter().map(Into::into).collect()))
     }
 
-    /// Remove completed, failed and skipped items; returns their ids.
+    /// Pause a queued or running item. `false` if it cannot be paused.
+    pub fn pause(&self, id: u64) -> bool {
+        self.queue.pause(TransferId(id))
+    }
+
+    pub fn resume(&self, id: u64) -> bool {
+        self.queue.resume(TransferId(id))
+    }
+
+    /// Cancel an item. Its partial file is deleted, also when it was
+    /// overwriting a file that existed before: then the status arrives as
+    /// `Cancelled` with the error [`overwritten_file_removed_note`].
+    pub fn cancel(&self, id: u64) -> bool {
+        self.queue.cancel(TransferId(id))
+    }
+
+    /// Queue a failed or cancelled item again.
+    pub fn retry(&self, id: u64) -> bool {
+        self.queue.retry(TransferId(id))
+    }
+
+    /// Remove one finished item (completed, skipped, failed or cancelled);
+    /// queued, running and paused items stay. The observer gets
+    /// `item_removed`.
+    pub fn remove(&self, id: u64) -> bool {
+        self.queue.remove(TransferId(id))
+    }
+
+    /// Pause everything queued or running; returns the affected ids.
+    pub fn pause_all(&self) -> Vec<u64> {
+        ids(self.queue.pause_all())
+    }
+
+    pub fn resume_all(&self) -> Vec<u64> {
+        ids(self.queue.resume_all())
+    }
+
+    /// Remove completed and skipped items; returns their ids.
+    pub fn clear_succeeded(&self) -> Vec<u64> {
+        ids(self.queue.clear_succeeded())
+    }
+
+    /// Remove completed, failed, skipped and cancelled items; returns their ids.
     pub fn clear_finished(&self) -> Vec<u64> {
         ids(self.queue.clear_finished())
+    }
+
+    /// Remove paused, failed and cancelled items (disconnect, closing);
+    /// their partial files stay. Completed and skipped items stay as well,
+    /// running ones go on. Returns the ids.
+    pub fn discard_inactive(&self) -> Vec<u64> {
+        ids(self.queue.discard_inactive())
     }
 
     pub fn is_running(&self) -> bool {
         self.queue.is_running()
     }
+}
+
+/// The `error` of a `Cancelled` status that means: cancelling deleted a
+/// file that existed before and was being overwritten. A token, not a
+/// text; the app shows its own message for it.
+#[uniffi::export]
+pub fn overwritten_file_removed_note() -> String {
+    cargo_core::transfer::OVERWRITTEN_FILE_REMOVED.to_string()
 }
 
 fn ids(ids: Vec<TransferId>) -> Vec<u64> {
@@ -159,11 +224,14 @@ impl TransferObserver for ObserverBridge {
     fn status_changed(&self, id: TransferId, status: Status, error: Option<String>) {
         self.0.status_changed(id.0, status.into(), error);
     }
-    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>) {
-        self.0.progress(id.0, bytes_transferred, total_bytes);
+    fn progress(&self, id: TransferId, bytes_transferred: u64, total_bytes: Option<u64>, bytes_per_second: Option<u64>) {
+        self.0.progress(id.0, bytes_transferred, total_bytes, bytes_per_second);
     }
     fn queue_drained(&self, summary: QueueSummary) {
         self.0.queue_drained(summary.into());
+    }
+    fn item_removed(&self, id: TransferId) {
+        self.0.item_removed(id.0);
     }
 }
 
@@ -171,8 +239,8 @@ struct ResolverBridge(Arc<dyn FfiConflictResolver>);
 
 #[async_trait::async_trait]
 impl ConflictResolver for ResolverBridge {
-    async fn resolve(&self, filename: &str) -> Option<ConflictResolution> {
-        self.0.resolve(filename.to_string()).await.map(Into::into)
+    async fn resolve(&self, filename: &str, source_size: u64, dest_size: Option<u64>) -> Option<ConflictResolution> {
+        self.0.resolve(filename.to_string(), source_size, dest_size).await.map(Into::into)
     }
 }
 
@@ -202,6 +270,8 @@ impl From<Status> for FfiStatus {
             Status::Completed => Self::Completed,
             Status::Failed => Self::Failed,
             Status::Skipped => Self::Skipped,
+            Status::Paused => Self::Paused,
+            Status::Cancelled => Self::Cancelled,
         }
     }
 }
@@ -214,6 +284,7 @@ impl From<FfiConflictAction> for ConflictAction {
             FfiConflictAction::OverwriteIfNewer => Self::OverwriteIfNewer,
             FfiConflictAction::Skip => Self::Skip,
             FfiConflictAction::Rename => Self::Rename,
+            FfiConflictAction::Resume => Self::Resume,
         }
     }
 }

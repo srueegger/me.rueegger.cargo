@@ -190,6 +190,145 @@ final class TransferQueueModelTests: XCTestCase {
         XCTAssertEqual(firstNames, ["a.txt"])
     }
 
+    /// Row `name`, if it is in the list.
+    private func row(_ model: TransferQueueModel, _ name: String) -> TransferRow? {
+        model.items.first { $0.filename == name }
+    }
+
+    func testPausedRowShowsResume() async throws {
+        let model = makeModel()
+        model.canAskConflicts = true
+        let connection = testMemoryConnection()
+        model.attach(connection)
+        try await seed(model, connection)
+
+        // The conflict question holds a.txt, so b.txt waits
+        XCTAssertTrue(model.enqueue([upload("a.txt"), upload("b.txt")], for: connection))
+        try await waitUntil { model.conflicts.count == 1 && self.row(model, "b.txt") != nil }
+        let waiting = try XCTUnwrap(row(model, "b.txt"))
+        XCTAssertEqual(waiting.actions, [.pause, .cancel])
+        XCTAssertEqual(model.headerAction, .pause)
+
+        XCTAssertTrue(model.pause(waiting.id))
+        try await waitUntil { waiting.status == .paused }
+        XCTAssertEqual(waiting.actions, [.resume, .cancel])
+        XCTAssertEqual(waiting.statusLabel, String(localized: "Paused"))
+
+        // a.txt ends; the paused row keeps the round open (no drain)
+        model.answerConflict(FfiConflictAnswer(action: .overwrite, applyToQueue: false))
+        try await waitUntil { self.row(model, "a.txt")?.status == .completed }
+        XCTAssertEqual(summaries.count, 1, "no drain while something is paused")
+        XCTAssertEqual(model.headerAction, .resume)
+        XCTAssertFalse(model.quitNeedsConfirmation, "paused transfers do not count as running")
+        try await waitUntil { !model.isRunning }
+
+        XCTAssertTrue(model.resume(waiting.id))
+        try await waitUntil { self.summaries.count == 2 }
+        XCTAssertTrue(model.items.isEmpty, "succeeded rows are cleared after the round")
+        XCTAssertEqual(model.headerAction, .hidden)
+        let names = try await remoteNames(connection)
+        XCTAssertEqual(names, ["a.txt", "b.txt"])
+    }
+
+    func testDetachDiscardsInactive() async throws {
+        let model = makeModel()
+        model.canAskConflicts = true
+        var released: [FfiConnection] = []
+        model.onRelease = { released.append($0) }
+        let connection = testMemoryConnection()
+        model.attach(connection)
+        try await seed(model, connection)
+
+        XCTAssertTrue(model.enqueue([upload("a.txt"), upload("b.txt")], for: connection))
+        try await waitUntil { model.conflicts.count == 1 && self.row(model, "b.txt") != nil }
+        let paused = try XCTUnwrap(row(model, "b.txt"))
+        XCTAssertTrue(model.pause(paused.id))
+        try await waitUntil { paused.status == .paused }
+
+        model.detach()
+        XCTAssertNil(row(model, "b.txt"), "the paused row goes on detach")
+        let running = try XCTUnwrap(row(model, "a.txt"))
+        XCTAssertTrue(running.detached)
+        XCTAssertEqual(running.actions, [.cancel], "a row of a closed connection cannot be paused")
+        XCTAssertEqual(model.headerAction, .hidden, "the header acts on the current connection only")
+        XCTAssertTrue(released.isEmpty, "the running round keeps its connection")
+
+        model.answerConflict(FfiConflictAnswer(action: .overwrite, applyToQueue: false))
+        try await waitUntil { released.count == 1 }
+        XCTAssertTrue(released.first === connection)
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertFalse(model.isRunning)
+        let names = try await remoteNames(connection)
+        XCTAssertEqual(names, ["a.txt"], "the discarded row was never resumed")
+    }
+
+    func testDrainKeepsFailedRows() async throws {
+        let model = makeModel()
+        let connection = testMemoryConnection()
+        model.attach(connection)
+
+        XCTAssertTrue(model.enqueue([upload("missing.txt"), upload("a.txt")], for: connection))
+        try await waitUntil { self.summaries.count == 1 }
+        XCTAssertEqual(model.items.map(\.filename), ["missing.txt"], "only the succeeded row is cleared")
+        let failed = try XCTUnwrap(model.items.first)
+        XCTAssertEqual(failed.status, .failed)
+        XCTAssertEqual(failed.actions, [.retry, .remove])
+        XCTAssertFalse(model.isRunning)
+
+        // Retry after the cause is gone
+        try Data("now".utf8).write(to: directory.appendingPathComponent("missing.txt"))
+        XCTAssertTrue(model.retry(failed.id))
+        try await waitUntil { self.summaries.count == 2 }
+        XCTAssertTrue(model.items.isEmpty)
+
+        // Remove takes a failed row off the list (another name: missing.txt
+        // is on the server now and would conflict)
+        XCTAssertTrue(model.enqueue([upload("gone.txt")], for: connection))
+        try await waitUntil { self.summaries.count == 3 }
+        let again = try XCTUnwrap(model.items.first)
+        XCTAssertTrue(model.remove(again.id))
+        XCTAssertTrue(model.items.isEmpty)
+    }
+
+    func testRemainingTimeFormatting() {
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(TransferRow.formatRemaining(45, locale: en), String(localized: "\("45s") left"))
+        XCTAssertEqual(TransferRow.formatRemaining(185, locale: en), String(localized: "\("3m 5s") left"))
+        XCTAssertEqual(TransferRow.formatRemaining(3725, locale: en), String(localized: "\("1h 2m") left"), "at most two units")
+        XCTAssertEqual(TransferRow.formatRemaining(93784, locale: en), String(localized: "\("1d 2h") left"))
+
+        let row = TransferRow(id: 1, filename: "a", direction: .upload)
+        row.status = .active
+        row.bytes = 1_000_000
+        row.total = 3_000_000
+        row.progress = 1.0 / 3
+        XCTAssertEqual(row.statusLabel, "33% (\(formatSize(bytes: 1_000_000)) / \(formatSize(bytes: 3_000_000)))", "no speed yet")
+        row.bytesPerSecond = 500_000
+        let speed = ByteCountFormatter.string(fromByteCount: 500_000, countStyle: .file)
+        XCTAssertEqual(row.statusLabel, "\(speed)/s · \(TransferRow.formatRemaining(4))")
+        row.total = 0
+        XCTAssertEqual(row.statusLabel, "\(speed)/s", "no remaining time without a total")
+        row.status = .paused
+        XCTAssertEqual(row.statusLabel, String(localized: "Paused"))
+        row.status = .cancelled
+        XCTAssertEqual(row.statusLabel, String(localized: "Cancelled"))
+        row.error = "gone"
+        XCTAssertEqual(row.statusLabel, String(localized: "Cancelled: \("gone")"))
+    }
+
+    func testOverwrittenFileNoteGetsItsText() {
+        let model = makeModel()
+        let request = FfiTransferRequest(filename: "a.txt", localPath: "/tmp/a.txt", remotePath: "/srv/a.txt", direction: .download)
+        model.handle(.added(id: 7, request: request), from: 1)
+        model.handle(.status(id: 7, status: .cancelled, error: overwrittenFileRemovedNote()), from: 1)
+        let note = String(localized: "The existing file was overwritten and has been removed.")
+        let row = try? XCTUnwrap(model.items.first { $0.id == 7 })
+        XCTAssertEqual(row?.error, note)
+        XCTAssertEqual(row?.statusLabel, String(localized: "Cancelled: \(note)"))
+        XCTAssertEqual(TransferRow.errorText("550 Denied"), "550 Denied", "the core's own messages pass on")
+        XCTAssertNil(TransferRow.errorText(nil))
+    }
+
     func testStatusLabelMatchesLinux() {
         let row = TransferRow(id: 1, filename: "a", direction: .upload)
         XCTAssertEqual(row.statusLabel, String(localized: "Queued"))

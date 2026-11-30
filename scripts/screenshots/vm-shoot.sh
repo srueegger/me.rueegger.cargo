@@ -92,9 +92,11 @@ shoot() {   # $1 = light|dark
     sudo rm -f /home/cargotest/website/release-build.tar.gz
     start_app "$mode"
 
-    # Connect (empty key passphrase)
+    # Connect (empty key passphrase), click "Trust" for the server key
+    # (fresh known_hosts; Return would cancel)
     x mousemove 107 77 click 1; sleep 2
-    x key Return; sleep 4
+    x key Return; sleep 3
+    x mousemove 803 564 click 1; sleep 4
 
     # Overview with a running upload
     x mousemove 360 313 click 1; sleep 0.5

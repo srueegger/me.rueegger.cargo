@@ -32,7 +32,9 @@ final class AppTransferTests: XCTestCase {
     func testSelectionForOldConnectionIsNotQueued() async throws {
         var rounds = 0
         let transfers = TransferQueueModel { _ in rounds += 1 }
-        let model = AppModel(transfers: transfers)
+        // Not closed when it is released: its server is checked below (the
+        // in-memory server refuses a closed connection)
+        let model = AppModel(transfers: transfers, closer: { _ in })
         let first = testMemoryConnection()
         let second = testMemoryConnection()
         model.connection = first

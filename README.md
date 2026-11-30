@@ -31,7 +31,10 @@ The website shows every screenshot with a light/dark slider:
 - **SFTP support** — Secure file transfer over SSH with key, password, or agent authentication
 - **Site Manager** — Save and organize your server connections
 - **Quick Connect Sidebar** — One-click access to saved connections with protocol indicators
-- **Transfer Queue** — Visual progress for every queued transfer
+- **Transfer Queue** — Visual progress for every queued transfer, with speed and remaining time
+- **Pause and Resume** — Pause, resume, cancel and retry transfers; resuming continues where the file stopped
+- **Works While Transferring** — Transfers run over their own connection, so the file lists stay usable
+- **SFTP Server Key Verification** — Trust on first use, with a clear warning when a server's key changes
 - **Synchronized Navigation** — Optionally keep both panels in sync when changing directories
 - **GNOME Integration** — Follows GNOME Human Interface Guidelines with native libadwaita look
 
@@ -48,6 +51,24 @@ flatpak install rueegger-dev me.rueegger.cargo
 ```
 
 Builds are available for x86_64 and ARM (aarch64) and use the GNOME 51 runtime.
+
+<!--
+Publish this section once the FlatPark pull request for me.rueegger.cargo
+is merged (package files: packaging/flatpark/me.rueegger.cargo/).
+
+### From FlatPark
+
+Cargo is also available from [FlatPark](https://flatpark.org/apps/me.rueegger.cargo/),
+which installs the official Linux archive attached to each GitHub release
+(`Cargo-<version>-linux-<arch>.tar.xz`):
+
+```bash
+flatpak remote-add --if-not-exists --user flatpark https://dl.flatpark.org/flatpark.flatpakrepo
+flatpak install --user flatpark me.rueegger.cargo
+```
+
+Both sources install the same app ID; use one of them.
+-->
 
 ### macOS (Alpha)
 

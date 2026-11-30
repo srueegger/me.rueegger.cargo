@@ -19,10 +19,12 @@
 //! - [`transfer`]: the transfer queue ([`transfer::TransferQueue`]),
 //!   folder expansion and decisions for existing destinations
 //! - [`local`]: local directory listings
+//! - [`host_keys`]: SFTP server keys (`known_hosts`) and their confirmation
 //! - [`format`]: human-readable sizes
 
 pub mod connection;
 pub mod format;
+pub mod host_keys;
 pub mod local;
 pub mod protocol;
 pub mod sites;

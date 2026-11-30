@@ -9,10 +9,11 @@
 import SwiftUI
 
 /// What to do with an existing destination (`src/dialogs/overwrite_dialog.rs`):
-/// five choices and "Apply to current queue"; Cancel skips the file and is
-/// not remembered.
+/// the sizes of both, five choices (six with "Resume" for a destination
+/// smaller than the source) and "Apply to current queue"; Cancel skips the
+/// file and is not remembered.
 struct ConflictSheet: View {
-    let filename: String
+    let request: ConflictRequest
     let onAnswer: (FfiConflictAnswer?) -> Void
 
     @State private var action: FfiConflictAction = .overwrite
@@ -22,10 +23,15 @@ struct ConflictSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("File already exists")
                 .font(.headline)
-            Text("The file '\(filename)' already exists at the destination. What would you like to do?")
+            Text("The file '\(request.filename)' already exists at the destination. What would you like to do?")
                 .fixedSize(horizontal: false, vertical: true)
+            Text(Self.sizesLabel(source: request.sourceSize, destination: request.destSize))
+                .foregroundStyle(.secondary)
             Picker("", selection: $action) {
                 Text("Overwrite").tag(FfiConflictAction.overwrite)
+                if request.canResume {
+                    Text("Resume").tag(FfiConflictAction.resume)
+                }
                 Text("Overwrite if size differs").tag(FfiConflictAction.overwriteIfSizeDiffers)
                 Text("Overwrite if source is newer").tag(FfiConflictAction.overwriteIfNewer)
                 Text("Skip").tag(FfiConflictAction.skip)
@@ -49,5 +55,11 @@ struct ConflictSheet: View {
         }
         .padding(20)
         .frame(width: 420)
+    }
+
+    /// "Source: 2.0 MB · Destination: 1.2 MB" (`sizes_label` on Linux).
+    static func sizesLabel(source: UInt64, destination: UInt64?) -> String {
+        let destination = destination.map { formatSize(bytes: $0) } ?? String(localized: "unknown")
+        return String(localized: "Source: \(formatSize(bytes: source)) · Destination: \(destination)")
     }
 }

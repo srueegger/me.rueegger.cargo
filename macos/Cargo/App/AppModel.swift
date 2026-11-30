@@ -58,6 +58,8 @@ final class AppModel {
     var sites: SitesModel
     let browser: BrowserModel
     let transfers: TransferQueueModel
+    /// SFTP server keys waiting for the user (`HostKeySheet`).
+    let hostKeys: HostKeyModel
     var connection: FfiConnection?
     var connectedSiteID: String?
     var isConnecting = false
@@ -77,9 +79,8 @@ final class AppModel {
         sites: SitesModel = SitesModel(),
         browser: BrowserModel = BrowserModel(),
         transfers: TransferQueueModel = TransferQueueModel(),
-        connector: @escaping Connector = { site, secret in
-            try await FfiConnection.connect(site: site, secret: secret)
-        },
+        hostKeys: HostKeyModel = HostKeyModel(),
+        connector: Connector? = nil,
         closer: @escaping Closer = { connection in
             try? await connection.disconnect()
         }
@@ -87,7 +88,11 @@ final class AppModel {
         self.sites = sites
         self.browser = browser
         self.transfers = transfers
-        self.connector = connector
+        self.hostKeys = hostKeys
+        // The real server; unknown or changed SFTP keys are asked in the window
+        self.connector = connector ?? { site, secret in
+            try await FfiConnection.connect(site: site, secret: secret, verifier: HostKeyBridge(model: hostKeys))
+        }
         self.closer = closer
         browser.onConnectionError = { [weak self] message, connection in
             Task { await self?.handleConnectionError(message, from: connection) }
@@ -264,6 +269,10 @@ final class AppModel {
         case .Connection(let message), .Authentication(let message),
              .Io(let message), .Other(let message):
             return message
+        case .HostKeyRejected:
+            return String(localized: "Server key not confirmed")
+        case .HostKeyRevoked:
+            return String(localized: "Server key revoked")
         case nil:
             return error.localizedDescription
         }

@@ -41,6 +41,12 @@ pub enum FfiError {
     Authentication(String),
     #[error("{0}")]
     Io(String),
+    /// The user refused the server's host key.
+    #[error("{0}")]
+    HostKeyRejected(String),
+    /// The server's key is listed as revoked in `known_hosts`.
+    #[error("{0}")]
+    HostKeyRevoked(String),
     #[error("{0}")]
     Other(String),
 }
@@ -52,6 +58,8 @@ impl From<ProtocolError> for FfiError {
             ProtocolError::NotConnected | ProtocolError::Timeout(_) => Self::Connection(e.to_string()),
             ProtocolError::AuthenticationFailed(msg) => Self::Authentication(msg),
             ProtocolError::Io(e) => Self::Io(e.to_string()),
+            ProtocolError::HostKeyRejected => Self::HostKeyRejected(e.to_string()),
+            ProtocolError::HostKeyRevoked => Self::HostKeyRevoked(e.to_string()),
             other => Self::Other(other.to_string()),
         }
     }
@@ -127,6 +135,7 @@ mod tests {
     enum Event {
         Added(u64, String),
         Status(u64, FfiStatus),
+        Removed(u64),
     }
 
     struct Recorder {
@@ -141,7 +150,10 @@ mod tests {
         fn status_changed(&self, id: u64, status: FfiStatus, _error: Option<String>) {
             self.events.lock().unwrap().push(Event::Status(id, status));
         }
-        fn progress(&self, _id: u64, _bytes_transferred: u64, _total_bytes: Option<u64>) {}
+        fn progress(&self, _id: u64, _bytes_transferred: u64, _total_bytes: Option<u64>, _bytes_per_second: Option<u64>) {}
+        fn item_removed(&self, id: u64) {
+            self.events.lock().unwrap().push(Event::Removed(id));
+        }
         fn queue_drained(&self, summary: FfiSummary) {
             let _ = self.drained.lock().unwrap().send(summary);
         }
@@ -151,9 +163,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl FfiConflictResolver for NoConflicts {
-        async fn resolve(&self, _filename: String) -> Option<FfiConflictAnswer> {
+        async fn resolve(&self, _filename: String, _source_size: u64, _dest_size: Option<u64>) -> Option<FfiConflictAnswer> {
             None
         }
+    }
+
+    #[test]
+    fn overwritten_file_removed_note_is_the_core_token() {
+        assert_eq!(crate::queue::overwritten_file_removed_note(), cargo_core::transfer::OVERWRITTEN_FILE_REMOVED);
     }
 
     #[test]
@@ -164,7 +181,13 @@ mod tests {
         std::fs::write(&file, b"hello").unwrap();
 
         let server = MemoryProtocol::new().with_dir("/srv");
-        let handle = ConnectionHandle::from_protocol(Box::new(server.handle()), "t@mem".into(), "/".into());
+        let sibling = server.handle();
+        let handle = ConnectionHandle::from_protocol_with_factory(
+            Box::new(server.handle()),
+            "t@mem".into(),
+            "/".into(),
+            Arc::new(move || Box::new(sibling.handle())),
+        );
         let connection = FfiConnection::from_handle(handle);
         let (tx, drained) = mpsc::channel();
         let observer = Arc::new(Recorder { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
@@ -193,5 +216,186 @@ mod tests {
         assert!(!queue.is_running());
         assert_eq!(queue.clear_finished(), vec![id]);
         let _ = std::fs::remove_dir_all(&local);
+    }
+
+    /// Resolver that blocks the first conflict until released and records what it was asked.
+    struct GatedResolver {
+        release: Mutex<mpsc::Receiver<FfiConflictAction>>,
+        asked: Mutex<Vec<(String, u64, Option<u64>)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl FfiConflictResolver for GatedResolver {
+        async fn resolve(&self, filename: String, source_size: u64, dest_size: Option<u64>) -> Option<FfiConflictAnswer> {
+            self.asked.lock().unwrap().push((filename, source_size, dest_size));
+            let action = self.release.lock().unwrap().recv_timeout(Duration::from_secs(10)).ok()?;
+            Some(FfiConflictAnswer { action, apply_to_queue: false })
+        }
+    }
+
+    fn memory_connection(server: &MemoryProtocol) -> Arc<FfiConnection> {
+        let sibling = server.handle();
+        FfiConnection::from_handle(ConnectionHandle::from_protocol_with_factory(
+            Box::new(server.handle()),
+            "t@mem".into(),
+            "/".into(),
+            Arc::new(move || Box::new(sibling.handle())),
+        ))
+    }
+
+    fn wait_for(mut condition: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !condition() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn upload(local: &std::path::Path, name: &str, contents: &[u8]) -> FfiTransferRequest {
+        let path = local.join(name);
+        std::fs::write(&path, contents).unwrap();
+        FfiTransferRequest {
+            filename: name.into(),
+            local_path: path.display().to_string(),
+            remote_path: format!("/srv/{name}"),
+            direction: FfiDirection::Upload,
+        }
+    }
+
+    #[test]
+    fn ffi_pause_resume_cancel() {
+        let local = std::env::temp_dir().join(format!("cargo-ffi-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&local).unwrap();
+        // `a.txt` exists on the server: its conflict prompt holds the queue
+        // so that `b.txt` stays queued.
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 0);
+        let (tx, drained) = mpsc::channel();
+        let observer = Arc::new(Recorder { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
+        let (release, gate) = mpsc::channel();
+        let resolver = Arc::new(GatedResolver { release: Mutex::new(gate), asked: Mutex::new(Vec::new()) });
+        let queue = FfiTransferQueue::new(memory_connection(&server), observer.clone(), resolver.clone());
+
+        let ids = queue.enqueue(vec![upload(&local, "a.txt", b"hello"), upload(&local, "b.txt", b"world")]);
+        let (a, b) = (ids[0], ids[1]);
+        wait_for(|| !resolver.asked.lock().unwrap().is_empty());
+        assert_eq!(*resolver.asked.lock().unwrap(), vec![("a.txt".to_string(), 5, Some(3))]);
+
+        let has = |event: Event| observer.events.lock().unwrap().contains(&event);
+        assert!(queue.pause(b));
+        assert!(has(Event::Status(b, FfiStatus::Paused)));
+        assert!(!queue.pause(9999));
+        assert!(queue.resume(b));
+        assert!(queue.cancel(b));
+        assert!(has(Event::Status(b, FfiStatus::Cancelled)));
+        assert!(queue.retry(b));
+        assert!(queue.pause_all().contains(&b));
+        assert!(queue.resume_all().contains(&b));
+        assert!(queue.cancel(b));
+        assert!(queue.remove(b));
+        assert!(has(Event::Removed(b)));
+        assert!(!queue.remove(b));
+
+        release.send(FfiConflictAction::Skip).unwrap();
+        drained.recv_timeout(Duration::from_secs(10)).expect("queue drained");
+        assert_eq!(server.file("/srv/a.txt").as_deref(), Some(&b"old"[..]));
+        assert_eq!(server.file("/srv/b.txt"), None);
+        // `a` was skipped: it counts as succeeded, not as inactive.
+        assert!(queue.discard_inactive().is_empty());
+        assert_eq!(queue.clear_succeeded(), vec![a]);
+        assert!(has(Event::Removed(a)));
+        assert!(queue.clear_finished().is_empty());
+
+        // A later round works as before.
+        let c = queue.enqueue(vec![upload(&local, "c.txt", b"c")])[0];
+        wait_for(|| !queue.is_running() || has(Event::Status(c, FfiStatus::Completed)));
+        assert!(queue.clear_succeeded().contains(&c));
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn ffi_resume_conflict_action_roundtrip() {
+        use cargo_core::transfer::{ConflictAction, ConflictResolution};
+        assert_eq!(ConflictAction::from(FfiConflictAction::Resume), ConflictAction::Resume);
+        let resolution = ConflictResolution::from(FfiConflictAnswer { action: FfiConflictAction::Resume, apply_to_queue: true });
+        assert_eq!(resolution.action, ConflictAction::Resume);
+        assert!(resolution.apply_to_queue);
+    }
+
+    struct FakeVerifier {
+        calls: Mutex<Vec<(String, u16, String, String, bool)>>,
+        answer: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl FfiHostKeyVerifier for FakeVerifier {
+        async fn verify(&self, host: String, port: u16, key_type: String, fingerprint: String, changed: bool) -> bool {
+            self.calls.lock().unwrap().push((host, port, key_type, fingerprint, changed));
+            self.answer
+        }
+    }
+
+    #[test]
+    fn ffi_host_key_verifier_bridge() {
+        use cargo_core::host_keys::{HostKey, HostKeyStatus, HostKeyVerifier};
+        let fake = Arc::new(FakeVerifier { calls: Mutex::new(Vec::new()), answer: true });
+        let bridge = connection::HostKeyBridge::new(fake.clone());
+        let key = HostKey { key_type: "ssh-ed25519".into(), fingerprint: "SHA256:abc".into() };
+        cargo_core::connection::runtime().block_on(async {
+            assert!(bridge.verify("example.org", 22, &key, HostKeyStatus::Changed).await);
+            assert!(bridge.verify("example.org", 2222, &key, HostKeyStatus::Unknown).await);
+            // Never delegated: a stored key is trusted, a revoked one is not.
+            assert!(bridge.verify("example.org", 22, &key, HostKeyStatus::Known).await);
+            assert!(!bridge.verify("example.org", 22, &key, HostKeyStatus::Revoked).await);
+        });
+        let k = |port, changed| ("example.org".to_string(), port, "ssh-ed25519".to_string(), "SHA256:abc".to_string(), changed);
+        assert_eq!(*fake.calls.lock().unwrap(), vec![k(22, true), k(2222, false)]);
+    }
+
+    struct StuckVerifier;
+
+    #[async_trait::async_trait]
+    impl FfiHostKeyVerifier for StuckVerifier {
+        async fn verify(&self, _: String, _: u16, _: String, _: String, _: bool) -> bool {
+            std::future::pending().await
+        }
+    }
+
+    struct PanickingVerifier;
+
+    #[async_trait::async_trait]
+    impl FfiHostKeyVerifier for PanickingVerifier {
+        async fn verify(&self, _: String, _: u16, _: String, _: String, _: bool) -> bool {
+            panic!("foreign callback failed");
+        }
+    }
+
+    fn ask(bridge: &connection::HostKeyBridge) -> bool {
+        use cargo_core::host_keys::{HostKey, HostKeyStatus, HostKeyVerifier};
+        let key = HostKey { key_type: "ssh-ed25519".into(), fingerprint: "SHA256:abc".into() };
+        // The outer timeout only keeps a broken bridge from hanging the test run.
+        cargo_core::connection::runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), bridge.verify("h", 22, &key, HostKeyStatus::Unknown))
+                .await
+                .expect("bridge must answer by itself")
+        })
+    }
+
+    #[test]
+    fn host_key_bridge_fails_closed_when_nobody_answers() {
+        let bridge = connection::HostKeyBridge::with_timeout(Arc::new(StuckVerifier), Duration::from_millis(100));
+        assert!(!ask(&bridge));
+    }
+
+    #[test]
+    fn host_key_bridge_fails_closed_when_the_callback_panics() {
+        let bridge = connection::HostKeyBridge::with_timeout(Arc::new(PanickingVerifier), Duration::from_secs(60));
+        assert!(!ask(&bridge));
+    }
+
+    #[test]
+    fn host_key_errors_map_to_distinct_variants() {
+        use cargo_core::protocol::ProtocolError;
+        assert!(matches!(FfiError::from(ProtocolError::HostKeyRejected), FfiError::HostKeyRejected(_)));
+        assert!(matches!(FfiError::from(ProtocolError::HostKeyRevoked), FfiError::HostKeyRevoked(_)));
     }
 }

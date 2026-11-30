@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ left": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "noch %@"
+          }
+        }
+      }
+    },
     "%lld items": {
       "localizations": {
         "en": {
@@ -207,6 +217,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abbrechen"
+          }
+        }
+      }
+    },
+    "Cancelled": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abgebrochen"
+          }
+        }
+      }
+    },
+    "Cancelled: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abgebrochen: %@"
+          }
+        }
+      }
+    },
+    "Cargo has not connected to this server before. Trust it only if the fingerprint matches the one of your server.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargo war noch nie mit diesem Server verbunden. Vertrauen Sie ihm nur, wenn der Fingerabdruck mit dem Ihres Servers übereinstimmt."
           }
         }
       }
@@ -631,6 +671,16 @@
         }
       }
     },
+    "Fingerprint": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fingerabdruck"
+          }
+        }
+      }
+    },
     "Folder created": {
       "localizations": {
         "de": {
@@ -707,6 +757,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Schlüsseldatei"
+          }
+        }
+      }
+    },
+    "Key type": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schlüsseltyp"
           }
         }
       }
@@ -941,6 +1001,36 @@
         }
       }
     },
+    "Pause": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anhalten"
+          }
+        }
+      }
+    },
+    "Pause All": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle anhalten"
+          }
+        }
+      }
+    },
+    "Paused": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Angehalten"
+          }
+        }
+      }
+    },
     "Permissions": {
       "localizations": {
         "de": {
@@ -1071,6 +1161,16 @@
         }
       }
     },
+    "Remove": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entfernen"
+          }
+        }
+      }
+    },
     "Rename": {
       "localizations": {
         "de": {
@@ -1117,6 +1217,96 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ersetzen"
+          }
+        }
+      }
+    },
+    "Resume": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fortsetzen"
+          }
+        }
+      }
+    },
+    "Resume All": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle fortsetzen"
+          }
+        }
+      }
+    },
+    "Retry": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wiederholen"
+          }
+        }
+      }
+    },
+    "Server": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server"
+          }
+        }
+      }
+    },
+    "Server Key Has Changed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serverschlüssel hat sich geändert"
+          }
+        }
+      }
+    },
+    "Server key not confirmed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serverschlüssel nicht bestätigt"
+          }
+        }
+      }
+    },
+    "Server key revoked": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serverschlüssel widerrufen"
+          }
+        }
+      }
+    },
+    "Someone could be intercepting the connection. Only trust the new key if you know that the server was set up again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jemand könnte die Verbindung abfangen. Vertrauen Sie dem neuen Schlüssel nur, wenn Sie wissen, dass der Server neu eingerichtet wurde."
+          }
+        }
+      }
+    },
+    "Source: %@ · Destination: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quelle: %@ · Ziel: %@"
           }
         }
       }
@@ -1281,6 +1471,16 @@
         }
       }
     },
+    "The existing file was overwritten and has been removed.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die vorhandene Datei wurde überschrieben und ist entfernt worden."
+          }
+        }
+      }
+    },
     "The file '%@' already exists at the destination. What would you like to do?": {
       "localizations": {
         "de": {
@@ -1377,6 +1577,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Übertragungen"
+          }
+        }
+      }
+    },
+    "Trust": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vertrauen"
+          }
+        }
+      }
+    },
+    "Trust New Key": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neuen Schlüssel vertrauen"
+          }
+        }
+      }
+    },
+    "unknown": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "unbekannt"
+          }
+        }
+      }
+    },
+    "Unknown Server": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unbekannter Server"
           }
         }
       }

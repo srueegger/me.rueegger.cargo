@@ -3,7 +3,7 @@ members = [".", "core", "ffi"]
 resolver = "2"
 
 [workspace.package]
-version = "51.0.0"
+version = "51.1.0"
 edition = "2021"
 license = "GPL-2.0-only"
 authors = ["Samuel Rüegger"]
@@ -24,7 +24,7 @@ gtk = { version = "0.11", package = "gtk4", features = ["v4_24"] }
 libadwaita = { version = "0.9", features = ["v1_10"] }
 glib = "0.22"
 gio = "0.22"
-gettext-rs = { version = "0.8", features = ["gettext-system"] }
+gettext-rs = { version = "0.9", features = ["gettext-system"] }
 
 # Bridge between the core's tokio tasks and the GTK main loop
 async-channel = "2.5"

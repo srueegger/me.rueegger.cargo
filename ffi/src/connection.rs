@@ -10,12 +10,69 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cargo_core::connection::{runtime, ConnectionHandle};
+use cargo_core::host_keys::{HostKey, HostKeyStatus, HostKeyVerifier};
+use cargo_core::protocol::TransferControl;
 use cargo_core::sites::SiteProfile;
 use cargo_core::transfer::Selection;
 
 use crate::{FfiDirection, FfiEntry, FfiError, FfiSelection, FfiSite, FfiTransferRequest};
+
+/// Asks the user whether to trust a server key, like [`HostKeyVerifier`].
+///
+/// Called only for a key that is not stored yet (`changed == false`) or that
+/// differs from the stored one (`changed == true`). `true` trusts the key and
+/// stores it. A revoked key is refused by the core without asking.
+#[uniffi::export(with_foreign)]
+#[async_trait::async_trait]
+pub trait FfiHostKeyVerifier: Send + Sync {
+    async fn verify(&self, host: String, port: u16, key_type: String, fingerprint: String, changed: bool) -> bool;
+}
+
+/// How long the user may take to answer a host key question. Matches
+/// OpenSSH's default `LoginGraceTime`: the server drops the handshake after
+/// that anyway. The answer then is "do not trust".
+pub(crate) const HOST_KEY_ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(crate) struct HostKeyBridge {
+    verifier: Arc<dyn FfiHostKeyVerifier>,
+    timeout: Duration,
+}
+
+impl HostKeyBridge {
+    pub(crate) fn new(verifier: Arc<dyn FfiHostKeyVerifier>) -> Self {
+        Self::with_timeout(verifier, HOST_KEY_ANSWER_TIMEOUT)
+    }
+
+    pub(crate) fn with_timeout(verifier: Arc<dyn FfiHostKeyVerifier>, timeout: Duration) -> Self {
+        Self { verifier, timeout }
+    }
+}
+
+#[async_trait::async_trait]
+impl HostKeyVerifier for HostKeyBridge {
+    async fn verify(&self, host: &str, port: u16, key: &HostKey, status: HostKeyStatus) -> bool {
+        let changed = match status {
+            HostKeyStatus::Unknown => false,
+            HostKeyStatus::Changed => true,
+            // The core already trusts a known key and refuses a revoked one
+            // without asking; never trust either here.
+            HostKeyStatus::Known | HostKeyStatus::Revoked => return status == HostKeyStatus::Known,
+        };
+        // Fail closed: no answer in time, a panic or a dropped callback
+        // (the task ends with a `JoinError`) all mean "do not trust". The
+        // foreign call runs in its own task, so a panic is contained there.
+        let verifier = self.verifier.clone();
+        let (host, key_type, fingerprint) = (host.to_string(), key.key_type.clone(), key.fingerprint.clone());
+        let timeout = self.timeout;
+        let task = runtime().spawn(async move {
+            tokio::time::timeout(timeout, verifier.verify(host, port, key_type, fingerprint, changed)).await
+        });
+        matches!(task.await, Ok(Ok(true)))
+    }
+}
 
 /// Remote file operations on a [`ConnectionHandle`].
 #[derive(uniffi::Object)]
@@ -37,11 +94,16 @@ impl FfiConnection {
 #[uniffi::export]
 impl FfiConnection {
     /// Connect to `site`. `secret` is the password, or the key passphrase
-    /// for key-file sites.
+    /// for key-file sites. `verifier` decides about unknown and changed
+    /// server keys; also for the queue's later connections.
     #[uniffi::constructor]
-    pub async fn connect(site: FfiSite, secret: Option<String>) -> Result<Arc<Self>, FfiError> {
+    pub async fn connect(
+        site: FfiSite,
+        secret: Option<String>,
+        verifier: Arc<dyn FfiHostKeyVerifier>,
+    ) -> Result<Arc<Self>, FfiError> {
         let config = SiteProfile::from(site).to_connection_config(secret);
-        let handle = ConnectionHandle::connect(config).await?;
+        let handle = ConnectionHandle::connect(config, Arc::new(HostKeyBridge::new(verifier))).await?;
         Ok(Arc::new(Self { handle: Arc::new(handle) }))
     }
 
@@ -78,7 +140,7 @@ impl FfiConnection {
 
     /// Download one file without progress reports (e.g. for Quick Look).
     pub async fn download(&self, remote: String, local: String) -> Result<(), FfiError> {
-        Ok(self.handle.download(&remote, Path::new(&local), None).await?)
+        Ok(self.handle.download(&remote, Path::new(&local), 0, None, TransferControl::new()).await?)
     }
 
     pub async fn disconnect(&self) -> Result<(), FfiError> {
@@ -128,9 +190,12 @@ impl FfiConnection {
 #[uniffi::export]
 pub fn test_memory_connection() -> Arc<FfiConnection> {
     let server = cargo_core::testing::MemoryProtocol::new().with_dir("/srv");
-    FfiConnection::from_handle(ConnectionHandle::from_protocol(
+    // The transfer queue opens its own connection to the same server.
+    let sibling = server.handle();
+    FfiConnection::from_handle(ConnectionHandle::from_protocol_with_factory(
         Box::new(server),
         "test@memory".into(),
         "/".into(),
+        Arc::new(move || Box::new(sibling.handle())),
     ))
 }

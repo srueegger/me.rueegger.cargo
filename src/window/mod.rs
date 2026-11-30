@@ -22,6 +22,8 @@ use libadwaita as adw;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 
+use gettextrs::gettext;
+
 use crate::config::APP_ID;
 use crate::transfer::item::TransferItem;
 use crate::transfer::queue::GtkTransferQueue;
@@ -69,6 +71,8 @@ mod imp {
         #[template_child]
         pub clear_transfers_button: TemplateChild<gtk::Button>,
         #[template_child]
+        pub pause_all_button: TemplateChild<gtk::Button>,
+        #[template_child]
         pub sync_nav_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub refresh_button: TemplateChild<gtk::Button>,
@@ -93,6 +97,8 @@ mod imp {
         /// Site IDs in the order of the sidebar items (index = item index)
         pub sidebar_site_ids: RefCell<Vec<String>>,
         pub sidebar_context_site_id: RefCell<Option<String>>,
+        /// The user confirmed closing although transfers were running.
+        pub close_confirmed: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -151,10 +157,17 @@ mod imp {
     impl WindowImpl for CargoWindow {
         fn close_request(&self) -> glib::Propagation {
             let obj = self.obj();
+            let queue = self.transfer_queue.get().unwrap();
+            if !self.close_confirmed.get() && queue.is_running() {
+                obj.confirm_close();
+                return glib::Propagation::Stop;
+            }
             obj.save_window_state();
-            // Disconnect remote panel if connected
-            if obj.imp().right_panel.is_remote() {
-                obj.imp().right_panel.set_local_mode();
+            // Paused, failed and cancelled transfers go, as on a disconnect.
+            queue.discard_inactive();
+            if self.right_panel.is_remote() {
+                queue.detach();
+                self.right_panel.set_local_mode();
             }
             glib::Propagation::Proceed
         }
@@ -315,6 +328,36 @@ impl CargoWindow {
             }
         ));
         self.add_action(&shortcuts_action);
+    }
+
+    /// Ask before closing while transfers are running; closing cancels
+    /// them. Paused transfers do not count as running.
+    fn confirm_close(&self) {
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettext("Transfers Still Running"))
+            .body(gettext("The running transfers will be cancelled."))
+            .build();
+        dialog.add_response("cancel", &gettext("Cancel"));
+        dialog.add_response("quit", &gettext("Quit"));
+        dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        dialog.connect_response(
+            Some("quit"),
+            glib::clone!(
+                #[weak(rename_to = window)]
+                self,
+                move |_, _| {
+                    // Paused transfers go and keep their partial files.
+                    // The application stays until the cancelled transfers
+                    // have stopped and cleaned up (its hold), then ends.
+                    window.imp().transfer_queue.get().unwrap().quit();
+                    window.imp().close_confirmed.set(true);
+                    window.close();
+                }
+            ),
+        );
+        dialog.present(Some(self));
     }
 
     fn show_shortcuts(&self) {

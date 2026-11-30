@@ -29,16 +29,22 @@ fn main() -> glib::ExitCode {
         gettextrs::setlocale(LocaleCategory::LcAll, "");
     }
 
-    // Try multiple locale directories (Flatpak and system installs)
-    let locale_dirs = [
+    // One translation directory: CARGO_LOCALEDIR if set (the FlatPark
+    // package runs the binary from /app/extra), else the first one that
+    // exists of the build-time directory and the usual install locations.
+    let candidates = [
         LOCALEDIR.to_string(),
         format!("{}/locale", PKGDATADIR),
         "/app/share/locale".to_string(),
     ];
-
-    for dir in &locale_dirs {
-        gettextrs::bindtextdomain(GETTEXT_PACKAGE, dir).expect("Unable to bind the text domain");
-    }
+    let dir = locale_dir(
+        std::env::var("CARGO_LOCALEDIR")
+            .ok()
+            .filter(|d| !d.is_empty()),
+        &candidates,
+        |d| std::path::Path::new(d).is_dir(),
+    );
+    gettextrs::bindtextdomain(GETTEXT_PACKAGE, dir).expect("Unable to bind the text domain");
 
     gettextrs::textdomain(GETTEXT_PACKAGE).expect("Unable to switch to the text domain");
 
@@ -48,4 +54,53 @@ fn main() -> glib::ExitCode {
 
     let app = CargoApplication::new();
     app.run()
+}
+
+/// Picks the directory gettext reads translations from: `env` if given,
+/// otherwise the first candidate that exists, otherwise the first candidate.
+fn locale_dir(env: Option<String>, candidates: &[String], exists: impl Fn(&str) -> bool) -> String {
+    if let Some(dir) = env {
+        return dir;
+    }
+    candidates
+        .iter()
+        .find(|dir| exists(dir))
+        .or_else(|| candidates.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::locale_dir;
+
+    fn candidates() -> Vec<String> {
+        vec![
+            "/usr/local/share/locale".to_string(),
+            "/usr/local/share/cargo-app/locale".to_string(),
+            "/app/share/locale".to_string(),
+        ]
+    }
+
+    #[test]
+    fn locale_dir_prefers_env() {
+        let dir = locale_dir(
+            Some("/app/extra/cargo/share/locale".to_string()),
+            &candidates(),
+            |_| true,
+        );
+        assert_eq!(dir, "/app/extra/cargo/share/locale");
+    }
+
+    #[test]
+    fn locale_dir_takes_first_existing() {
+        let dir = locale_dir(None, &candidates(), |d| d == "/app/share/locale");
+        assert_eq!(dir, "/app/share/locale");
+    }
+
+    #[test]
+    fn locale_dir_falls_back_to_first() {
+        let dir = locale_dir(None, &candidates(), |_| false);
+        assert_eq!(dir, "/usr/local/share/locale");
+    }
 }

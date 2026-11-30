@@ -15,4 +15,7 @@ src/dialogs/site_manager/mod.rs
 src/dialogs/site_manager/form.rs
 src/dialogs/site_manager/actions.rs
 src/transfer/item.rs
+src/transfer/queue.rs
 src/dialogs/chmod_dialog.rs
+src/dialogs/overwrite_dialog.rs
+src/dialogs/host_key_dialog.rs

@@ -202,6 +202,15 @@
                                 </child>
 
                                 <child>
+                                  <object class="GtkButton" id="pause_all_button">
+                                    <property name="visible">false</property>
+                                    <style>
+                                      <class name="flat"/>
+                                    </style>
+                                  </object>
+                                </child>
+
+                                <child>
                                   <object class="GtkButton" id="clear_transfers_button">
                                     <property name="icon-name">edit-clear-all-symbolic</property>
                                     <property name="tooltip-text" translatable="yes">Clear completed transfers</property>

@@ -29,8 +29,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: me.rueegger.cargo
         PRODUCT_NAME: Cargo
         INFOPLIST_FILE: Cargo/Resources/Info.plist
-        MARKETING_VERSION: "51.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "51.1"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "6.0"
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: NO
