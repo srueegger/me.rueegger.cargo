@@ -153,7 +153,9 @@ impl FfiTransferQueue {
         self.queue.resume(TransferId(id))
     }
 
-    /// Cancel an item; a partial file the transfer created is deleted.
+    /// Cancel an item. Its partial file is deleted, also when it was
+    /// overwriting a file that existed before: then the status arrives as
+    /// `Cancelled` with the error [`overwritten_file_removed_note`].
     pub fn cancel(&self, id: u64) -> bool {
         self.queue.cancel(TransferId(id))
     }
@@ -163,7 +165,9 @@ impl FfiTransferQueue {
         self.queue.retry(TransferId(id))
     }
 
-    /// Remove one item that is not running; the observer gets `item_removed`.
+    /// Remove one finished item (completed, skipped, failed or cancelled);
+    /// queued, running and paused items stay. The observer gets
+    /// `item_removed`.
     pub fn remove(&self, id: u64) -> bool {
         self.queue.remove(TransferId(id))
     }
@@ -187,7 +191,9 @@ impl FfiTransferQueue {
         ids(self.queue.clear_finished())
     }
 
-    /// Remove everything that is not queued or running; returns the ids.
+    /// Remove paused, failed and cancelled items (disconnect, closing);
+    /// their partial files stay. Completed and skipped items stay as well,
+    /// running ones go on. Returns the ids.
     pub fn discard_inactive(&self) -> Vec<u64> {
         ids(self.queue.discard_inactive())
     }
@@ -195,6 +201,14 @@ impl FfiTransferQueue {
     pub fn is_running(&self) -> bool {
         self.queue.is_running()
     }
+}
+
+/// The `error` of a `Cancelled` status that means: cancelling deleted a
+/// file that existed before and was being overwritten. A token, not a
+/// text; the app shows its own message for it.
+#[uniffi::export]
+pub fn overwritten_file_removed_note() -> String {
+    cargo_core::transfer::OVERWRITTEN_FILE_REMOVED.to_string()
 }
 
 fn ids(ids: Vec<TransferId>) -> Vec<u64> {

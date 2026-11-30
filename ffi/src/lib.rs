@@ -169,6 +169,11 @@ mod tests {
     }
 
     #[test]
+    fn overwritten_file_removed_note_is_the_core_token() {
+        assert_eq!(crate::queue::overwritten_file_removed_note(), cargo_core::transfer::OVERWRITTEN_FILE_REMOVED);
+    }
+
+    #[test]
     fn queue_reports_through_ffi_observer() {
         let local = std::env::temp_dir().join(format!("cargo-ffi-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&local).unwrap();

@@ -62,6 +62,11 @@ pub struct QueueSummary {
     pub last_completed: Option<(String, Direction)>,
 }
 
+/// The `error` of a `Cancelled` status when cancelling deleted a file that
+/// existed before the transfer and was being overwritten (already damaged).
+/// A fixed token, not a text: the frontends show their own message for it.
+pub const OVERWRITTEN_FILE_REMOVED: &str = "cargo:overwritten-file-removed";
+
 /// Receives everything the queue does.
 ///
 /// Callbacks run on a tokio thread, some of them while the queue's internal
@@ -144,6 +149,12 @@ impl Written {
     fn continued_untouched(&self, current: Fingerprint) -> bool {
         let size = |f: Option<Fingerprint>| f.flatten().map(|(size, _)| size);
         self.continued && current.is_some() && size(Some(current)) == size(self.before)
+    }
+
+    /// The item overwrote a file that was there before its first write
+    /// (not one it continued): deleting the destination deletes that file.
+    fn was_overwritten(&self) -> bool {
+        matches!(self.before, Some(Some(_))) && !self.continued
     }
 
     fn owner(&self, current: Fingerprint) -> Owner {
@@ -444,7 +455,9 @@ impl TransferQueue {
     /// the worker before its next item (after a running transfer); a
     /// failure arrives as a second `Cancelled` with the error. A
     /// destination the item never wrote to, or one it continued (conflict
-    /// answer `Resume`), is left alone.
+    /// answer `Resume`), is left alone. Deleting a file that existed before
+    /// and was being overwritten reports `Cancelled` with
+    /// [`OVERWRITTEN_FILE_REMOVED`] (for a paused item as a second event).
     pub fn cancel(self: &Arc<Self>, id: TransferId) -> bool {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.entry(id) else { return false };
@@ -470,6 +483,28 @@ impl TransferQueue {
             }
             _ => false,
         }
+    }
+
+    /// Cancel every `Queued` item and every `Active` one that is not
+    /// stopping for a pause (quitting); returns those it cancelled. Call
+    /// `discard_inactive` first: paused items keep their partial files.
+    pub fn cancel_running(self: &Arc<Self>) -> Vec<TransferId> {
+        let ids: Vec<_> = {
+            let state = self.state.lock().unwrap();
+            state
+                .items
+                .iter()
+                .filter(|e| match e.status() {
+                    Status::Queued => true,
+                    Status::Active => {
+                        e.control.requested() != Some(Interruption::Pause) || e.resume_after_stop
+                    }
+                    _ => false,
+                })
+                .map(|e| e.info.id)
+                .collect()
+        };
+        ids.into_iter().filter(|id| self.cancel(*id)).collect()
     }
 
     /// `Failed`/`Cancelled` → `Queued`, behind the waiting items. An item
@@ -713,6 +748,7 @@ impl TransferQueue {
     /// network timeouts, like any other call on the transfer connection.
     async fn clean_up_cancelled(&self, id: TransferId, written: Written) {
         let result = self.delete_written(&written).await;
+        let overwritten = written.was_overwritten();
         let mut state = self.state.lock().unwrap();
         // Another cleanup of the same item may be queued (cancelled again
         // after a retry); only the last one ends the cleaning.
@@ -722,7 +758,12 @@ impl TransferQueue {
                 entry.cleaning = false;
             }
             match result {
-                Ok(()) => entry.forget_destination(),
+                Ok(deleted) => {
+                    entry.forget_destination();
+                    if deleted && overwritten && entry.status() == Status::Cancelled {
+                        self.observer.status_changed(id, Status::Cancelled, Some(OVERWRITTEN_FILE_REMOVED.into()));
+                    }
+                }
                 Err(error) if entry.status() == Status::Cancelled => {
                     self.observer.status_changed(id, Status::Cancelled, Some(error));
                 }
@@ -732,41 +773,45 @@ impl TransferQueue {
     }
 
     /// Delete the destination the running item wrote to. `None` when it is
-    /// gone or not the item's, else the error.
+    /// gone or not the item's, [`OVERWRITTEN_FILE_REMOVED`] when it deleted
+    /// a file that was there before, else the error.
     async fn delete_partial(&self, id: TransferId) -> Option<String> {
         let written = {
             let mut state = self.state.lock().unwrap();
             state.entry(id)?.written.clone()?
         };
-        let result = self.delete_written(&written).await;
-        if result.is_ok() {
-            if let Some(entry) = self.state.lock().unwrap().entry(id) {
-                entry.forget_destination();
+        match self.delete_written(&written).await {
+            Ok(deleted) => {
+                if let Some(entry) = self.state.lock().unwrap().entry(id) {
+                    entry.forget_destination();
+                }
+                (deleted && written.was_overwritten()).then(|| OVERWRITTEN_FILE_REMOVED.to_string())
             }
+            Err(error) => Some(error),
         }
-        result.err()
     }
 
     /// Delete `written` if it still holds the item's own partial file. A
     /// file someone else wrote, or the untouched file that was there
-    /// before, stays. `Ok` means nothing of the item's is left there.
-    async fn delete_written(&self, written: &Written) -> Result<(), String> {
+    /// before, stays. `Ok` means nothing of the item's is left there;
+    /// `Ok(true)` that this call removed the file.
+    async fn delete_written(&self, written: &Written) -> Result<bool, String> {
         // Without knowing the file before the first write it may still be
         // the user's old one: never delete it. A file the item continued
         // (conflict answer `Resume`) was not created by it: it stays, with
         // what the item appended, and can be continued again later.
         if written.before.is_none() || written.continued {
-            return Ok(());
+            return Ok(false);
         }
         match written.direction {
             Direction::Download => {
                 let current = local_fingerprint(&written.local_path);
                 if current.is_none() || written.owner(current) != Owner::Item {
-                    return Ok(());
+                    return Ok(false);
                 }
                 match std::fs::remove_file(&written.local_path) {
-                    Ok(()) => Ok(()),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
                     Err(e) => Err(e.to_string()),
                 }
             }
@@ -775,8 +820,9 @@ impl TransferQueue {
     }
 
     /// `delete_written` for an upload, over the transfer connection. A
-    /// file that is already gone counts as deleted.
-    async fn delete_remote(&self, written: &Written) -> Result<(), ProtocolError> {
+    /// file that is already gone counts as deleted (`Ok(false)` if it was
+    /// gone before the delete).
+    async fn delete_remote(&self, written: &Written) -> Result<bool, ProtocolError> {
         let path = &written.remote_path;
         let conn = self.transfer_connection().await?;
         let current = match remote_fingerprint(&conn, path).await {
@@ -787,12 +833,12 @@ impl TransferQueue {
             }
         };
         if current.is_none() || written.owner(current) != Owner::Item {
-            return Ok(());
+            return Ok(false);
         }
-        let Err(error) = conn.delete(path).await else { return Ok(()) };
+        let Err(error) = conn.delete(path).await else { return Ok(true) };
         self.note_failure(&conn, &error).await;
         match remote_fingerprint(&conn, path).await {
-            Ok(None) => Ok(()),
+            Ok(None) => Ok(true),
             _ => Err(error),
         }
     }
@@ -1891,7 +1937,78 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "partial file of the cancelled upload stays");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Cancelled));
+        wait_cleaned(&f);
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Cancelled, None)), "a fresh partial file needs no note");
+    }
+
+    #[test]
+    fn cancel_active_overwrite_reports_removed_existing_file() {
+        let f = fixture(slow_server().with_file("/srv/big.bin", &pattern(BIG, 1), 1), vec![answer(ConflictAction::Overwrite, false)], None);
+        f.local_file("big.bin", b"old local file");
+        let ids = f.queue.enqueue(vec![f.download("big.bin")]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.cancel(ids[0]));
+        f.wait_drained();
+        assert_eq!(
+            f.observer.final_status(ids[0]),
+            Some((Status::Cancelled, Some(OVERWRITTEN_FILE_REMOVED.to_string())))
+        );
+        assert!(!f.local.join("big.bin").exists(), "the damaged file is gone");
+    }
+
+    #[test]
+    fn cancel_paused_overwrite_reports_removed_existing_file() {
+        let server = slow_server().with_file("/srv/big.bin", b"old remote file", 1);
+        let f = fixture(server, vec![answer(ConflictAction::Overwrite, false)], None);
+        let ids = f.queue.enqueue(vec![f.upload("big.bin", &pattern(BIG, 4))]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.pause(ids[0]));
+        f.wait_resting();
+        assert!(f.queue.cancel(ids[0]));
+        wait_cleaned(&f);
+        assert!(f.server.file("/srv/big.bin").is_none(), "the damaged file is gone");
+        assert_eq!(
+            f.observer.final_status(ids[0]),
+            Some((Status::Cancelled, Some(OVERWRITTEN_FILE_REMOVED.to_string())))
+        );
+    }
+
+    #[test]
+    fn quit_keeps_paused_partial_files_and_cancels_running() {
+        let f = fixture(slow_server(), vec![], None);
+        let paused = f.queue.enqueue(vec![f.upload("p.bin", &pattern(BIG, 1))]);
+        f.observer.wait_progress(paused[0]);
+        assert!(f.queue.pause(paused[0]));
+        f.wait_resting();
+        let partial = f.server.file("/srv/p.bin").expect("partial file");
+
+        let running = f.queue.enqueue(vec![f.upload("a.bin", &pattern(BIG, 2)), f.upload("q.bin", b"q")]);
+        f.observer.wait_progress(running[0]);
+        // The quit sequence of the frontends.
+        assert_eq!(f.queue.discard_inactive(), paused);
+        assert_eq!(f.queue.cancel_running(), running);
+        f.wait_drained();
+        wait_cleaned(&f);
+        assert_eq!(f.server.file("/srv/p.bin"), Some(partial), "the paused item's partial file stays");
+        assert!(f.server.file("/srv/a.bin").is_none(), "the running item's partial file is gone");
+        assert!(f.server.file("/srv/q.bin").is_none(), "the queued item never started");
+        for id in &running {
+            assert_eq!(f.observer.final_status(*id).map(|s| s.0), Some(Status::Cancelled));
+        }
+    }
+
+    #[test]
+    fn quit_keeps_partial_file_of_item_stopping_for_pause() {
+        let f = fixture(slow_server(), vec![], None);
+        let ids = f.queue.enqueue(vec![f.upload("p.bin", &pattern(BIG, 1))]);
+        f.observer.wait_progress(ids[0]);
+        assert!(f.queue.pause(ids[0]));
+        // Whether or not the pause has landed yet.
+        f.queue.discard_inactive();
+        assert!(f.queue.cancel_running().is_empty(), "a pausing item is not cancelled");
+        f.wait_resting();
+        assert!(f.server.file("/srv/p.bin").is_some(), "the partial file stays");
+        assert!(f.queue.state.lock().unwrap().items.is_empty(), "the item is gone");
     }
 
     #[test]

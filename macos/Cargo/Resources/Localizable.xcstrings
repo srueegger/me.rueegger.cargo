@@ -1471,6 +1471,16 @@
         }
       }
     },
+    "The existing file was overwritten and has been removed.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die vorhandene Datei wurde überschrieben und ist entfernt worden."
+          }
+        }
+      }
+    },
     "The file '%@' already exists at the destination. What would you like to do?": {
       "localizations": {
         "de": {

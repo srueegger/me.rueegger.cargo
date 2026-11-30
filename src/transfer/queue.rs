@@ -21,7 +21,7 @@ use std::sync::Arc;
 use cargo_core::connection::ConnectionHandle;
 use cargo_core::transfer::{
     ConflictResolution, ConflictResolver, Direction, QueueSummary, Status, TransferId,
-    TransferInfo, TransferObserver, TransferQueue, TransferRequest,
+    TransferInfo, TransferObserver, TransferQueue, TransferRequest, OVERWRITTEN_FILE_REMOVED,
 };
 use gettextrs::gettext;
 use gtk::{gio, glib, prelude::*};
@@ -114,6 +114,17 @@ pub fn queue_header_action(statuses: &[Status]) -> HeaderAction {
 /// only go on by connecting again to a server the user left.
 pub fn leaves_detached_queue(status: Status) -> bool {
     matches!(status, Status::Paused | Status::Failed | Status::Cancelled)
+}
+
+/// The text of a status's `error` from the core: its own messages are
+/// passed on, its notes replaced by ours.
+pub fn error_text(error: Option<String>) -> String {
+    match error {
+        Some(note) if note == OVERWRITTEN_FILE_REMOVED => {
+            gettext("The existing file was overwritten and has been removed.")
+        }
+        other => other.unwrap_or_default(),
+    }
 }
 
 /// Remaining time of a transfer: "12 s left", "3 min left", "1 h 5 min left".
@@ -321,12 +332,16 @@ impl GtkTransferQueue {
         }
     }
 
-    /// Cancel everything that waits, runs or is paused (quitting).
-    pub fn cancel_all(&self) {
-        let ids: Vec<TransferId> = self.items.borrow().keys().copied().collect();
-        for id in ids {
-            self.cancel(id);
+    /// Quitting: paused, failed and cancelled transfers are removed and
+    /// keep their partial files, as on a disconnect; what waits or runs is
+    /// cancelled.
+    pub fn quit(&self) {
+        for core in self.all_cores() {
+            let gone = core.discard_inactive();
+            self.remove_rows(&gone);
+            core.cancel_running();
         }
+        self.changed();
     }
 
     /// Remove completed, skipped, failed and cancelled transfers.
@@ -392,7 +407,7 @@ impl GtkTransferQueue {
             }
             QueueEvent::Status(id, status, error) => {
                 let Some(item) = self.item(id) else { return };
-                item.set_error_message(error.unwrap_or_default());
+                item.set_error_message(error_text(error));
                 match status {
                     Status::Completed => item.set_progress(1.0),
                     Status::Active => {}
@@ -528,6 +543,16 @@ mod tests {
         assert_eq!(format_remaining(3600), "1 h 0 min left");
         assert_eq!(format_remaining(3600 + 5 * 60 + 59), "1 h 5 min left");
         assert_eq!(format_remaining(26 * 3600), "26 h 0 min left");
+    }
+
+    #[test]
+    fn overwritten_note_gets_a_text() {
+        assert_eq!(
+            error_text(Some(OVERWRITTEN_FILE_REMOVED.into())),
+            "The existing file was overwritten and has been removed."
+        );
+        assert_eq!(error_text(Some("550 No such file".into())), "550 No such file");
+        assert_eq!(error_text(None), "");
     }
 
     #[test]

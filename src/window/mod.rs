@@ -348,9 +348,10 @@ impl CargoWindow {
                 #[weak(rename_to = window)]
                 self,
                 move |_, _| {
+                    // Paused transfers go and keep their partial files.
                     // The application stays until the cancelled transfers
                     // have stopped and cleaned up (its hold), then ends.
-                    window.imp().transfer_queue.get().unwrap().cancel_all();
+                    window.imp().transfer_queue.get().unwrap().quit();
                     window.imp().close_confirmed.set(true);
                     window.close();
                 }

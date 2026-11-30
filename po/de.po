@@ -674,6 +674,10 @@ msgid "Cancelled: %s"
 msgstr "Abgebrochen: %s"
 
 #: src/transfer/queue.rs
+msgid "The existing file was overwritten and has been removed."
+msgstr "Die vorhandene Datei wurde überschrieben und ist entfernt worden."
+
+#: src/transfer/queue.rs
 msgid "%d s left"
 msgstr "noch %d s"
 

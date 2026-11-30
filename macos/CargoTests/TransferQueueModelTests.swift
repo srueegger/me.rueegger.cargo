@@ -316,6 +316,19 @@ final class TransferQueueModelTests: XCTestCase {
         XCTAssertEqual(row.statusLabel, String(localized: "Cancelled: \("gone")"))
     }
 
+    func testOverwrittenFileNoteGetsItsText() {
+        let model = makeModel()
+        let request = FfiTransferRequest(filename: "a.txt", localPath: "/tmp/a.txt", remotePath: "/srv/a.txt", direction: .download)
+        model.handle(.added(id: 7, request: request), from: 1)
+        model.handle(.status(id: 7, status: .cancelled, error: overwrittenFileRemovedNote()), from: 1)
+        let note = String(localized: "The existing file was overwritten and has been removed.")
+        let row = try? XCTUnwrap(model.items.first { $0.id == 7 })
+        XCTAssertEqual(row?.error, note)
+        XCTAssertEqual(row?.statusLabel, String(localized: "Cancelled: \(note)"))
+        XCTAssertEqual(TransferRow.errorText("550 Denied"), "550 Denied", "the core's own messages pass on")
+        XCTAssertNil(TransferRow.errorText(nil))
+    }
+
     func testStatusLabelMatchesLinux() {
         let row = TransferRow(id: 1, filename: "a", direction: .upload)
         XCTAssertEqual(row.statusLabel, String(localized: "Queued"))

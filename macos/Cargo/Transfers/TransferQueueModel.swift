@@ -99,6 +99,15 @@ final class TransferRow: Identifiable {
         TransferRowAction.allCases.filter { $0.applies(to: status) && !(detached && $0 == .pause) }
     }
 
+    /// The text of a status's error from the core: its own messages pass
+    /// on, its notes are replaced by ours (as `error_text` on Linux).
+    nonisolated static func errorText(_ error: String?) -> String? {
+        if error == overwrittenFileRemovedNote() {
+            return String(localized: "The existing file was overwritten and has been removed.")
+        }
+        return error
+    }
+
     /// "3m 5s left": at most two units, abbreviated.
     static func formatRemaining(_ seconds: UInt64, locale: Locale = .current) -> String {
         let formatter = DateComponentsFormatter()
@@ -406,7 +415,8 @@ final class TransferQueueModel {
             row.detached = tag != currentTag
             items.append(row)
             rowsByID[id] = row
-        case .status(let id, let status, let error):
+        case .status(let id, let status, let coreError):
+            let error = TransferRow.errorText(coreError)
             switch status {
             case .failed:
                 finishWaiting(for: id, error: error.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Failed"))

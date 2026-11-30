@@ -20,7 +20,7 @@ pub mod rate;
 
 pub use expand::{expand, join_remote};
 pub use model::*;
-pub use queue::{ConflictResolver, QueueSummary, TransferInfo, TransferObserver, TransferQueue};
+pub use queue::{ConflictResolver, QueueSummary, TransferInfo, TransferObserver, TransferQueue, OVERWRITTEN_FILE_REMOVED};
 pub use rate::RateMeter;
 
 /// What to do when a destination file already exists.
