@@ -23,6 +23,10 @@
       transfer queue with individual controls, and SSH key authentication.
     </p>
     <p>
+      This package installs the official Linux build from Cargo's GitHub
+      release unmodified. It is maintained by Cargo's developer.
+    </p>
+    <p>
       Permissions: the left pane is Cargo's own file browser, not a file
       chooser, so Cargo can read and write your home folder, where your SSH
       keys and ~/.ssh/known_hosts also live, and removable drives under
