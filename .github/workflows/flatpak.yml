@@ -259,7 +259,7 @@ jobs:
                       print("- " + "".join(li.itertext()).strip())
                   print()
           print("## macOS Alpha\n")
-          print("This release includes a first alpha of the native macOS app "
+          print("The native macOS app is still an alpha "
                 "(Apple Silicon, macOS 15 or later). It is unsigned (ad-hoc "
                 "signature, not notarized): see the README for how to open it.")
           PYEOF
