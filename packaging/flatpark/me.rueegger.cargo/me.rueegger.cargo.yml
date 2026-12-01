@@ -44,23 +44,20 @@ modules:
       - install -Dm644 me.rueegger.cargo.service /app/share/dbus-1/services/me.rueegger.cargo.service
     sources:
       # BEGIN MANAGED EXTRA-DATA
-      # PLACEHOLDER until Cargo 51.1 is released: sha256 and size are not
-      # known yet. Replace both pins with the release assets' digest and size
-      # before submitting the package.
       - type: extra-data
         filename: cargo.tar.xz
         only-arches:
           - x86_64
         url: https://github.com/srueegger/me.rueegger.cargo/releases/download/v51.1/Cargo-51.1-linux-x86_64.tar.xz
-        sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-        size: 1
+        sha256: 8c32108033a199736fc1fa671e0d710b5c2802b1f15b9b4bbe67b0ce693db533
+        size: 3105920
       - type: extra-data
         filename: cargo.tar.xz
         only-arches:
           - aarch64
         url: https://github.com/srueegger/me.rueegger.cargo/releases/download/v51.1/Cargo-51.1-linux-aarch64.tar.xz
-        sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-        size: 1
+        sha256: 8874bc2b2faeccbf67025b7e7ad72824ac44a61a2681a9c36a7671de6e26ae44
+        size: 2710872
       # END MANAGED EXTRA-DATA
       - type: file
         path: apply_extra.sh
