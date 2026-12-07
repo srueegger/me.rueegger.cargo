@@ -483,4 +483,68 @@ mod tests {
         edits.discard_all();
         assert!(!cache.exists());
     }
+
+    /// Panics on the first question of each kind, then agrees.
+    struct PanicOnce {
+        asked: Mutex<u32>,
+    }
+
+    #[async_trait::async_trait]
+    impl FfiEditPrompter for PanicOnce {
+        async fn ask_upload(&self, _filename: String) -> FfiUploadAnswer {
+            let mut asked = self.asked.lock().unwrap();
+            *asked += 1;
+            if *asked == 1 {
+                drop(asked);
+                panic!("foreign callback failed");
+            }
+            FfiUploadAnswer::Upload { dont_ask_again: false }
+        }
+        async fn ask_overwrite_changed(&self, _filename: String) -> bool {
+            panic!("foreign callback failed");
+        }
+    }
+
+    #[test]
+    fn edit_prompter_bridge_fails_safe_when_the_callback_panics() {
+        use cargo_core::edit::{EditPrompter, UploadAnswer};
+        let bridge = edit::EditPrompterBridge(Arc::new(PanicOnce { asked: Mutex::new(5) }));
+        cargo_core::connection::runtime().block_on(async {
+            assert_eq!(bridge.ask_upload("a").await, UploadAnswer::Upload { dont_ask_again: false });
+            assert!(!bridge.ask_overwrite_changed("a").await);
+        });
+        let bridge = edit::EditPrompterBridge(Arc::new(PanicOnce { asked: Mutex::new(0) }));
+        cargo_core::connection::runtime().block_on(async {
+            assert_eq!(bridge.ask_upload("a").await, UploadAnswer::Skip);
+        });
+    }
+
+    #[test]
+    fn panicking_prompter_leaves_the_session_dirty_and_asks_again() {
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/index.php", b"<?php 1", 100);
+        let cache = std::env::temp_dir().join(format!("cargo-ffi-edit-{}", uuid::Uuid::new_v4()));
+        let editor = Arc::new(EditRecorder { opened: Mutex::new(Vec::new()) });
+        let prompter = Arc::new(PanicOnce { asked: Mutex::new(0) });
+        let edits = FfiEditSessions::new(cache.display().to_string(), editor, prompter.clone());
+        let (tx, _drained) = mpsc::channel();
+        let observer = Arc::new(Recorder { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
+        let queue = FfiTransferQueue::new(memory_connection(&server), observer, Arc::new(NoConflicts), Some(edits.clone()));
+        edits.attach(queue.clone(), "t@mem".into());
+
+        let id = edits.open("/srv/index.php".into()).unwrap();
+        wait_for(|| edits.sessions().iter().any(|s| s.id == id && s.state == FfiEditState::Open));
+        let local = edits.sessions()[0].local_path.clone();
+
+        std::fs::write(&local, b"<?php 2").unwrap();
+        edits.file_changed(id);
+        wait_for(|| edits.sessions().iter().any(|s| s.id == id && s.state == FfiEditState::Dirty));
+        assert_eq!(server.file("/srv/index.php").as_deref(), Some(&b"<?php 1"[..]));
+
+        // Not busy any more: the next save asks again and uploads.
+        std::fs::write(&local, b"<?php 3").unwrap();
+        edits.file_changed(id);
+        wait_for(|| server.file("/srv/index.php").as_deref() == Some(&b"<?php 3"[..]));
+        assert_eq!(*prompter.asked.lock().unwrap(), 2);
+        edits.discard_all();
+    }
 }

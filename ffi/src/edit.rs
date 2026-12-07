@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use cargo_core::connection::runtime;
 use cargo_core::edit::{EditId, EditObserver, EditPrompter, EditSessionInfo, EditSessions, EditState, UploadAnswer};
 
 use crate::FfiTransferQueue;
@@ -178,18 +179,26 @@ impl EditObserver for EditObserverBridge {
     }
 }
 
-struct EditPrompterBridge(Arc<dyn FfiEditPrompter>);
+pub(crate) struct EditPrompterBridge(pub(crate) Arc<dyn FfiEditPrompter>);
 
+/// Fail safe: a panic or a dropped callback in the app (the task ends with
+/// a `JoinError`) answers "skip" and "no", so the session ends up with its
+/// changes unsent instead of waiting for ever. No timeout: a dialog may stay
+/// open as long as the user likes.
 #[async_trait::async_trait]
 impl EditPrompter for EditPrompterBridge {
     async fn ask_upload(&self, filename: &str) -> UploadAnswer {
-        match self.0.ask_upload(filename.to_string()).await {
-            FfiUploadAnswer::Upload { dont_ask_again } => UploadAnswer::Upload { dont_ask_again },
-            FfiUploadAnswer::Skip => UploadAnswer::Skip,
+        let prompter = self.0.clone();
+        let filename = filename.to_string();
+        match runtime().spawn(async move { prompter.ask_upload(filename).await }).await {
+            Ok(FfiUploadAnswer::Upload { dont_ask_again }) => UploadAnswer::Upload { dont_ask_again },
+            Ok(FfiUploadAnswer::Skip) | Err(_) => UploadAnswer::Skip,
         }
     }
     async fn ask_overwrite_changed(&self, filename: &str) -> bool {
-        self.0.ask_overwrite_changed(filename.to_string()).await
+        let prompter = self.0.clone();
+        let filename = filename.to_string();
+        matches!(runtime().spawn(async move { prompter.ask_overwrite_changed(filename).await }).await, Ok(true))
     }
 }
 
