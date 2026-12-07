@@ -442,16 +442,17 @@ impl EditSessions {
     }
 
     /// Whether the sessions still need `queue` (and its connection): a
-    /// session's upload waits, runs or is paused in it, a save or a question
-    /// of a session using it is being handled, or a session ends once its
-    /// upload there is done. A frontend keeps a detached queue alive until
-    /// this is false and the queue is idle.
+    /// session's upload waits, runs or is paused in it, or a save, a question
+    /// or the end of a transfer of a session using it is being handled. A
+    /// session that ended up unsent (`Disconnected`) holds nothing. A
+    /// frontend keeps a detached queue alive until this is false and the
+    /// queue is idle.
     pub fn holds_queue(&self, queue: &Arc<TransferQueue>) -> bool {
         let ptr = Arc::as_ptr(queue);
         self.inner.lock().unwrap().sessions.values().any(|s| {
             let in_queue = s.item.as_ref().is_some_and(|item| item.queue.as_ptr() == ptr);
             let uses = s.queue.as_ptr() == ptr;
-            in_queue || (uses && (s.busy || s.end_after_upload))
+            in_queue || (uses && s.busy)
         })
     }
 
@@ -1492,6 +1493,41 @@ mod tests {
         wait_until("session to end", || f.observer.removed(id).is_some());
         assert_eq!(f.server.file("/srv/index.php").unwrap(), b"<?php 2");
         assert!(!f.edits.holds_queue(&f.queue));
+    }
+
+    #[test]
+    fn detached_queue_is_released_after_refused_overwrite() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        f.prompter.answer_upload(UploadAnswer::Skip);
+        f.save(id, b"<?php 2");
+        assert_eq!(f.settle(id), Some(EditState::Dirty));
+
+        f.server.set_file("/srv/index.php", b"<?php foreign", 5_000);
+        f.prompter.answer_overwrite(false);
+        f.edits.upload_now(id);
+        f.edits.detach();
+        assert!(f.edits.holds_queue(&f.queue));
+        wait_until("refused overwrite", || f.state(id) == Some(EditState::Disconnected) && f.edits.settled());
+        assert_eq!(f.prompter.overwrite_calls(), 1);
+        assert!(!f.edits.holds_queue(&f.queue), "an unsent session holds nothing");
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), b"<?php foreign");
+    }
+
+    #[test]
+    fn detached_queue_is_released_after_failed_upload() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        f.prompter.answer_upload(UploadAnswer::Skip);
+        f.save(id, b"<?php 2");
+        assert_eq!(f.settle(id), Some(EditState::Dirty));
+
+        f.server.fail_next_transfer();
+        f.edits.upload_now(id);
+        f.edits.detach();
+        assert!(f.edits.holds_queue(&f.queue));
+        wait_until("failed upload", || f.state(id) == Some(EditState::Disconnected) && f.edits.settled());
+        assert!(!f.edits.holds_queue(&f.queue), "an unsent session holds nothing");
     }
 
     #[test]
