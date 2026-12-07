@@ -15,6 +15,8 @@
 //! - [`connection`]: [`connection::ConnectionHandle`], which runs protocol
 //!   operations on a shared tokio runtime and hands results back through
 //!   executor-agnostic channels
+//! - [`edit`]: editing remote files in the user's editor
+//!   ([`edit::EditSessions`]): when to upload a save, foreign changes
 //! - [`sites`]: saved site profiles (`sites.json`)
 //! - [`transfer`]: the transfer queue ([`transfer::TransferQueue`]),
 //!   folder expansion and decisions for existing destinations
@@ -23,6 +25,7 @@
 //! - [`format`]: human-readable sizes
 
 pub mod connection;
+pub mod edit;
 pub mod format;
 pub mod host_keys;
 pub mod local;
