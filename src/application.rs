@@ -111,6 +111,7 @@ impl CargoApplication {
         self.set_accels_for_action("win.toggle-sidebar", &["F9"]);
         self.set_accels_for_action("win.upload", &["<primary>u"]);
         self.set_accels_for_action("win.download", &["<primary>d"]);
+        self.set_accels_for_action("win.new-folder", &["<primary><shift>n"]);
         self.set_accels_for_action("win.show-shortcuts", &["<primary>question"]);
     }
 

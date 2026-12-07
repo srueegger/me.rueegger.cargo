@@ -70,6 +70,39 @@ impl CargoWindow {
             }
         ));
 
+        let new_folder_local_action = gio::SimpleAction::new("new-folder-local", None);
+        new_folder_local_action.connect_activate(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move |_, _| {
+                window.on_new_folder_local();
+            }
+        ));
+
+        let new_folder_remote_action = gio::SimpleAction::new("new-folder-remote", None);
+        new_folder_remote_action.connect_activate(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move |_, _| {
+                window.on_new_folder_remote();
+            }
+        ));
+        // Enabled once the right list is connected
+        new_folder_remote_action.set_enabled(false);
+
+        // Keyboard shortcut: the list that has the focus
+        let new_folder_action = gio::SimpleAction::new("new-folder", None);
+        new_folder_action.connect_activate(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move |_, _| {
+                window.on_new_folder_focused();
+            }
+        ));
+
+        self.add_action(&new_folder_local_action);
+        self.add_action(&new_folder_remote_action);
+        self.add_action(&new_folder_action);
         self.add_action(&upload_action);
         self.add_action(&download_action);
         self.add_action(&rename_local_action);
@@ -85,6 +118,9 @@ impl CargoWindow {
         left_section.append(Some(&gettext("Rename")), Some("win.rename-local"));
         left_section.append(Some(&gettext("Delete")), Some("win.delete-local"));
         left_menu.append_section(None, &left_section);
+        let left_new_section = gio::Menu::new();
+        left_new_section.append(Some(&gettext("New Folder")), Some("win.new-folder-local"));
+        left_menu.append_section(None, &left_new_section);
         let left_popover = gtk::PopoverMenu::from_model(Some(&left_menu));
         left_popover.set_parent(self.imp().left_panel.column_view().upcast_ref::<gtk::Widget>());
         left_popover.set_has_arrow(false);
@@ -101,12 +137,11 @@ impl CargoWindow {
             move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 panel.select_at_coords(x, y);
-                // Rename only enabled for single selection
-                if let Some(action) = window.lookup_action("rename-local") {
-                    if let Some(action) = action.downcast_ref::<gio::SimpleAction>() {
-                        action.set_enabled(panel.selected_items().len() == 1);
-                    }
-                }
+                // Entries that act on the selection need one (Rename: exactly one)
+                let count = panel.selected_items().len();
+                window.set_action_enabled("rename-local", count == 1);
+                window.set_action_enabled("upload-selected", count >= 1);
+                window.set_action_enabled("delete-local", count >= 1);
                 left_popover.set_pointing_to(Some(&gdk::Rectangle::new(
                     x as i32, y as i32, 1, 1,
                 )));
@@ -123,6 +158,9 @@ impl CargoWindow {
         right_section.append(Some(&gettext("Rename")), Some("win.rename-remote"));
         right_section.append(Some(&gettext("Delete")), Some("win.delete-remote"));
         right_menu.append_section(None, &right_section);
+        let right_new_section = gio::Menu::new();
+        right_new_section.append(Some(&gettext("New Folder")), Some("win.new-folder-remote"));
+        right_menu.append_section(None, &right_new_section);
         let perm_section = gio::Menu::new();
         perm_section.append(Some(&gettext("Permissions")), Some("win.chmod-remote"));
         right_menu.append_section(None, &perm_section);
@@ -142,15 +180,13 @@ impl CargoWindow {
             move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 panel.select_at_coords(x, y);
-                // Rename and Permissions only enabled for single selection
-                let single = panel.selected_items().len() == 1;
-                for name in &["rename-remote", "chmod-remote"] {
-                    if let Some(action) = window.lookup_action(name) {
-                        if let Some(action) = action.downcast_ref::<gio::SimpleAction>() {
-                            action.set_enabled(single);
-                        }
-                    }
-                }
+                // Entries that act on the selection need one (Rename and
+                // Permissions: exactly one)
+                let count = panel.selected_items().len();
+                window.set_action_enabled("rename-remote", count == 1);
+                window.set_action_enabled("chmod-remote", count == 1);
+                window.set_action_enabled("download-selected", count >= 1);
+                window.set_action_enabled("delete-remote", count >= 1);
                 right_popover.set_pointing_to(Some(&gdk::Rectangle::new(
                     x as i32, y as i32, 1, 1,
                 )));
@@ -159,5 +195,13 @@ impl CargoWindow {
         ));
         self.imp().right_panel.column_view().add_controller(right_gesture);
         self.imp().right_context_menu.replace(Some(right_popover));
+    }
+
+    pub(crate) fn set_action_enabled(&self, name: &str, enabled: bool) {
+        if let Some(action) = self.lookup_action(name) {
+            if let Some(action) = action.downcast_ref::<gio::SimpleAction>() {
+                action.set_enabled(enabled);
+            }
+        }
     }
 }

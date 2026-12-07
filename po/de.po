@@ -169,6 +169,10 @@ msgstr "Beenden"
 msgid "File Browsing"
 msgstr "Dateien durchsuchen"
 
+#: data/ui/shortcuts.ui src/dialogs/new_folder_dialog.rs src/window/context_menus.rs
+msgid "New Folder"
+msgstr "Neuer Ordner"
+
 #: data/ui/shortcuts.ui
 msgid "Toggle Hidden Files"
 msgstr "Versteckte Dateien umschalten"
@@ -776,3 +780,11 @@ msgstr "Schlüsseltyp"
 #: src/dialogs/host_key_dialog.rs
 msgid "Fingerprint"
 msgstr "Fingerabdruck"
+
+#: src/dialogs/new_folder_dialog.rs
+msgid "Create"
+msgstr "Erstellen"
+
+#: src/window/file_operations.rs
+msgid "Could not create folder: %s"
+msgstr "Ordner konnte nicht erstellt werden: %s"

@@ -230,6 +230,7 @@ impl CargoWindow {
         self.imp().upload_button.set_sensitive(sensitive);
         self.imp().download_button.set_sensitive(sensitive);
         self.imp().sync_nav_button.set_sensitive(sensitive);
+        self.set_action_enabled("new-folder-remote", sensitive);
     }
 
     fn open_site_manager(&self) {
