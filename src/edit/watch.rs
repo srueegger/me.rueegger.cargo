@@ -35,17 +35,11 @@ fn concerns(name: &str, file: &gio::File, other: Option<&gio::File>) -> bool {
 
 impl DirWatch {
     /// Calls `on_change` once after the events about `file_name` in `dir`
-    /// have stopped for a second. Without a monitor (the folder cannot be
-    /// watched) nothing is reported.
-    pub fn new(dir: &gio::File, file_name: &str, on_change: impl Fn() + 'static) -> DirWatch {
+    /// have stopped for a second. An error when the folder cannot be
+    /// watched: then no save would ever be reported.
+    pub fn new(dir: &gio::File, file_name: &str, on_change: impl Fn() + 'static) -> Result<DirWatch, glib::Error> {
         let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
-        let monitor = match dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
-            Ok(monitor) => monitor,
-            Err(e) => {
-                log::warn!("Cannot watch {}: {e}", dir.uri());
-                return DirWatch { monitor: None, pending };
-            }
-        };
+        let monitor = dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)?;
         let name = file_name.to_string();
         let on_change = Rc::new(on_change);
         let timer = pending.clone();
@@ -77,7 +71,7 @@ impl DirWatch {
             });
             *timer.borrow_mut() = Some(source);
         });
-        DirWatch { monitor: Some(monitor), pending }
+        Ok(DirWatch { monitor: Some(monitor), pending })
     }
 }
 
@@ -167,7 +161,8 @@ mod tests {
         let counter = count.clone();
         let watch = DirWatch::new(&gio::File::for_path(dir.path()), name, move || {
             counter.set(counter.get() + 1)
-        });
+        })
+        .expect("folder monitor");
         // Let the monitor settle before anything happens in the folder.
         run_for(100);
         (dir, watch, count)

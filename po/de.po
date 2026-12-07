@@ -831,6 +831,13 @@ msgstr "Verbindung getrennt"
 msgid "Close"
 msgstr "Schliessen"
 
+#: src/edit/mod.rs
+msgid ""
+"Cargo cannot notice saves of “%s” (%s). Close it under Edited Files to "
+"upload your changes."
+msgstr ""
+"Cargo kann Speichervorgänge von „%s“ nicht erkennen (%s). Schliessen Sie die Datei unter „Bearbeitete Dateien“, um Ihre Änderungen hochzuladen."
+
 #: src/edit/mod.rs src/window/file_operations.rs
 msgid "Could not open “%s”: %s"
 msgstr "„%s“ konnte nicht geöffnet werden: %s"

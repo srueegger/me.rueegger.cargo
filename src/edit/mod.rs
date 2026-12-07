@@ -254,6 +254,12 @@ impl GtkEditSessions {
         self.core.upload_now(id);
     }
 
+    /// "Close" answered with "Upload": upload, then end the session once
+    /// everything is on the server. A failed or refused upload keeps it.
+    pub fn close_after_upload(&self, id: EditId) {
+        self.core.close_after_upload(id);
+    }
+
     /// End a session without asking; its folder is deleted.
     pub fn close(&self, id: EditId) {
         self.core.close(id);
@@ -263,7 +269,8 @@ impl GtkEditSessions {
         self.sessions.borrow().get(&id).cloned()
     }
 
-    /// Sessions whose changes are not (or not yet) on the server.
+    /// Sessions whose changes are not (or not yet) on the server, saves not
+    /// reported yet included (reads the local copies).
     pub fn unsent(&self) -> Vec<EditSessionInfo> {
         self.core.unsent()
     }
@@ -364,17 +371,29 @@ impl GtkEditSessions {
 
     /// Watch the copy's folder (from the first open on) and hand the copy
     /// to the default app. Nothing waits for the launch: without a portal
-    /// it may never answer.
+    /// it may never answer. A folder that cannot be watched gets a toast:
+    /// saves are not noticed, closing the session still offers to upload
+    /// them (the core compares the copy then). The next "Edit" tries again.
     fn open(&self, window: Option<&CargoWindow>, id: EditId, path: PathBuf) {
         if !self.watches.borrow().contains_key(&id) {
             if let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
                 let core = Arc::downgrade(&self.core);
-                let watch = DirWatch::new(&gio::File::for_path(dir), name, move || {
+                match DirWatch::new(&gio::File::for_path(dir), name, move || {
                     if let Some(core) = core.upgrade() {
                         core.file_changed(id);
                     }
-                });
-                self.watches.borrow_mut().insert(id, watch);
+                }) {
+                    Ok(watch) => {
+                        self.watches.borrow_mut().insert(id, watch);
+                    }
+                    Err(e) => {
+                        log::warn!("Cannot watch {}: {e}", dir.display());
+                        if let Some(window) = window {
+                            let toast = adw::Toast::builder().title(not_watched(name, e.message())).timeout(10).build();
+                            window.add_toast(toast);
+                        }
+                    }
+                }
             }
         }
         let Some(window) = window else { return };
@@ -397,6 +416,13 @@ impl GtkEditSessions {
 /// "Could not open “index.php”: reason".
 fn could_not_open(filename: &str, reason: &str) -> String {
     gettext("Could not open “%s”: %s").replacen("%s", filename, 1).replacen("%s", reason, 1)
+}
+
+/// The toast for a copy whose saves cannot be noticed.
+fn not_watched(filename: &str, reason: &str) -> String {
+    gettext("Cargo cannot notice saves of “%s” (%s). Close it under Edited Files to upload your changes.")
+        .replacen("%s", filename, 1)
+        .replacen("%s", reason, 1)
 }
 
 /// Widgets of one row of the "Edited Files" section.
@@ -508,6 +534,14 @@ mod tests {
         assert_eq!(state_label(&EditState::Dirty), "Changes not uploaded");
         assert_eq!(state_label(&EditState::Disconnected), "Disconnected");
         assert_eq!(state_label(&EditState::Failed("550 Denied".into())), "Failed: 550 Denied");
+    }
+
+    #[test]
+    fn not_watched_fills_name_and_reason() {
+        assert_eq!(
+            not_watched("a.txt", "No space"),
+            "Cargo cannot notice saves of “a.txt” (No space). Close it under Edited Files to upload your changes."
+        );
     }
 
     #[test]

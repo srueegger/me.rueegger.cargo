@@ -212,7 +212,9 @@ impl CargoWindow {
     }
 
     /// "Close" on an edited file: ask first if its changes are not on the
-    /// server (or still on their way); "Upload" uploads but keeps it open.
+    /// server (or still on their way, or saved but not reported yet).
+    /// "Upload" uploads and then ends the session; if the upload fails or
+    /// is refused, the session stays with its changes.
     fn on_close_edit(&self, id: EditId) {
         let edits = self.imp().edit_sessions.get().unwrap();
         if !edits.unsent().iter().any(|info| info.id == id) {
@@ -231,7 +233,7 @@ impl CargoWindow {
             match choice {
                 UnsentChoice::Cancel => {}
                 UnsentChoice::Discard => edits.close(id),
-                UnsentChoice::Upload => edits.upload_now(id),
+                UnsentChoice::Upload => edits.close_after_upload(id),
             }
         });
     }

@@ -399,6 +399,10 @@ impl CargoWindow {
         self.imp().toast_overlay.add_toast(adw::Toast::new(text));
     }
 
+    pub(crate) fn add_toast(&self, toast: adw::Toast) {
+        self.imp().toast_overlay.add_toast(toast);
+    }
+
     fn show_shortcuts(&self) {
         let builder = gtk::Builder::from_resource("/me/rueegger/cargo/ui/shortcuts.ui");
         let dialog = builder

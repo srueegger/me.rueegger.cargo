@@ -55,8 +55,8 @@ impl CargoWindow {
             match choice {
                 UnsentChoice::Cancel => return,
                 UnsentChoice::Discard => unsent.iter().for_each(|info| edits.close(info.id)),
-                // Dirty and failed ones are queued, a paused upload resumes,
-                // a running one goes on. The queue is kept after the detach
+                // Dirty and failed ones are queued (so are saves not reported
+                // yet), a paused upload resumes, a running one goes on. The queue is kept after the detach
                 // until the sessions no longer need it (holds_queue); they
                 // end once their uploads are done.
                 UnsentChoice::Upload => unsent.iter().for_each(|info| edits.upload_now(info.id)),

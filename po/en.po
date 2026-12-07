@@ -657,6 +657,13 @@ msgstr "Disconnected"
 msgid "Close"
 msgstr "Close"
 
+#: src/edit/mod.rs
+msgid ""
+"Cargo cannot notice saves of “%s” (%s). Close it under Edited Files to "
+"upload your changes."
+msgstr ""
+"Cargo cannot notice saves of “%s” (%s). Close it under Edited Files to upload your changes."
+
 #: src/edit/mod.rs src/window/file_operations.rs
 msgid "Could not open “%s”: %s"
 msgstr "Could not open “%s”: %s"
