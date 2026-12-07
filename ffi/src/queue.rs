@@ -319,6 +319,7 @@ impl From<FfiTransferRequest> for TransferRequest {
             local_path: PathBuf::from(r.local_path),
             remote_path: r.remote_path,
             direction: r.direction.into(),
+            overwrite: None,
         }
     }
 }

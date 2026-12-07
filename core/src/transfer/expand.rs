@@ -40,6 +40,7 @@ pub async fn expand(
         local_path,
         remote_path,
         direction,
+        overwrite: None,
     };
 
     for item in selection {

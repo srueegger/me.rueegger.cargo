@@ -143,6 +143,20 @@ impl MemoryProtocol {
         }
     }
 
+    /// Replace or create a file behind the queue's back, like another
+    /// client writing to the server.
+    pub fn set_file(&self, path: &str, data: &[u8], mtime: i64) {
+        self.state.lock().unwrap().nodes.insert(
+            path.into(),
+            Node::File { data: data.to_vec(), mtime, mode: 0o644 },
+        );
+    }
+
+    /// Remove a file behind the queue's back.
+    pub fn remove_file(&self, path: &str) {
+        self.state.lock().unwrap().nodes.remove(path);
+    }
+
     pub fn is_dir(&self, path: &str) -> bool {
         matches!(self.state.lock().unwrap().nodes.get(path), Some(Node::Dir))
     }

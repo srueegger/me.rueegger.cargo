@@ -49,6 +49,20 @@ pub struct TransferRequest {
     pub local_path: PathBuf,
     pub remote_path: String,
     pub direction: Direction,
+    /// `None`: ask about an existing destination as usual.
+    pub overwrite: Option<Overwrite>,
+}
+
+/// A transfer that replaces its destination without asking (the conflict
+/// resolver is never consulted, a remembered answer does not apply).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Overwrite {
+    /// Replace the destination, or create it.
+    Always,
+    /// Replace the destination only while it still has this size and
+    /// modification time; otherwise (or when it is gone) the item is
+    /// skipped with [`REMOTE_CHANGED`](super::REMOTE_CHANGED).
+    IfUnchanged { size: u64, modified: Option<i64> },
 }
 
 /// The user's answer when a destination already exists.

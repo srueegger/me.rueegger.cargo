@@ -39,7 +39,7 @@ use crate::connection::{runtime, ConnectionHandle};
 use crate::protocol::{Interruption, ProtocolError, TransferControl, TransferProgress};
 use crate::transfer::{
     local_file_info, remote_file_exists, resume_offset, should_transfer, ConflictAction,
-    ConflictResolution, Direction, RateMeter, Status, TransferId, TransferRequest,
+    ConflictResolution, Direction, Overwrite, RateMeter, Status, TransferId, TransferRequest,
 };
 
 #[derive(Debug, Clone)]
@@ -66,6 +66,11 @@ pub struct QueueSummary {
 /// existed before the transfer and was being overwritten (already damaged).
 /// A fixed token, not a text: the frontends show their own message for it.
 pub const OVERWRITTEN_FILE_REMOVED: &str = "cargo:overwritten-file-removed";
+
+/// The `error` of a `Skipped` status when an upload with
+/// [`Overwrite::IfUnchanged`] found the server file changed or gone.
+/// A fixed token, not a text: the frontends show their own message for it.
+pub const REMOTE_CHANGED: &str = "cargo:remote-changed";
 
 /// Receives everything the queue does.
 ///
@@ -639,7 +644,11 @@ impl TransferQueue {
             let Some((id, request, control)) = next else { return };
             let outcome = match self.process(id, &request, &control).await {
                 Ok(true) => Outcome::Done(Status::Completed, None),
-                Ok(false) => Outcome::Done(Status::Skipped, None),
+                Ok(false) => Outcome::Done(
+                    Status::Skipped,
+                    // Only the check before the first write skips such an item.
+                    matches!(request.overwrite, Some(Overwrite::IfUnchanged { .. })).then(|| REMOTE_CHANGED.to_string()),
+                ),
                 // The control decides: a cancel overrides a pause the
                 // transfer may have stopped for.
                 Err(ProtocolError::Interrupted(_)) => match control.requested() {
@@ -1018,10 +1027,16 @@ impl TransferQueue {
             Some((Some(size), modified)) => Some(Some((size, modified))),
             Some((None, _)) => None,
         };
+        if let Some(Overwrite::IfUnchanged { size, modified }) = request.overwrite {
+            if existing != Some((Some(size), modified)) {
+                return Ok(None);
+            }
+        }
         if let Some((dest_size, dest_modified)) = existing {
             let (source_size, source_modified) = stamp.unwrap_or((0, None));
             let remembered = self.state.lock().unwrap().policy;
             let action = match remembered {
+                _ if request.overwrite.is_some() => ConflictAction::Overwrite,
                 Some(action) => action,
                 None => match self.resolver.resolve(&request.filename, source_size, dest_size).await {
                     Some(resolution) => {
@@ -1226,7 +1241,8 @@ mod tests {
     use super::*;
     use crate::connection::{ConnectionHandle, ProtocolFactory};
     use crate::testing::MemoryProtocol;
-    use crate::transfer::{ConflictAction, ConflictResolution, Direction, Status, TransferId, TransferRequest};
+    use crate::protocol::Protocol;
+    use crate::transfer::{ConflictAction, ConflictResolution, Direction, Overwrite, Status, TransferId, TransferRequest};
 
     const FUTURE: i64 = 4_102_444_800; // 2100-01-01
 
@@ -1363,10 +1379,10 @@ mod tests {
             path
         }
         fn upload(&self, name: &str, data: &[u8]) -> TransferRequest {
-            TransferRequest { filename: name.into(), local_path: self.local_file(name, data), remote_path: format!("/srv/{name}"), direction: Direction::Upload }
+            TransferRequest { filename: name.into(), local_path: self.local_file(name, data), remote_path: format!("/srv/{name}"), direction: Direction::Upload, overwrite: None }
         }
         fn download(&self, name: &str) -> TransferRequest {
-            TransferRequest { filename: name.into(), local_path: self.local.join(name), remote_path: format!("/srv/{name}"), direction: Direction::Download }
+            TransferRequest { filename: name.into(), local_path: self.local.join(name), remote_path: format!("/srv/{name}"), direction: Direction::Download, overwrite: None }
         }
         /// Wait until the worker stopped with nothing Queued or Active
         /// (a round that rests on paused items does not drain).
@@ -1407,10 +1423,88 @@ mod tests {
         Some(ConflictResolution { action, apply_to_queue })
     }
 
+    /// The (size, modified) the server shows for `/srv/<name>`.
+    fn server_stamp(f: &Fixture, name: &str) -> (u64, Option<i64>) {
+        let entries = runtime().block_on(f.server.handle().list_dir("/srv")).unwrap();
+        let e = entries.iter().find(|e| e.name == name).expect("file listed");
+        (e.size, e.modified)
+    }
+
+    fn with_overwrite(mut request: TransferRequest, overwrite: Overwrite) -> TransferRequest {
+        request.overwrite = Some(overwrite);
+        request
+    }
+
+    #[test]
+    fn overwrite_always_skips_resolver() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 5), vec![], None);
+        let ids = f.queue.enqueue(vec![with_overwrite(f.upload("a.txt", b"new"), Overwrite::Always)]);
+        f.wait_drained();
+
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert_eq!(f.server.file("/srv/a.txt").as_deref(), Some(&b"new"[..]));
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn overwrite_if_unchanged_uploads_when_stamp_matches() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 5), vec![], None);
+        let (size, modified) = server_stamp(&f, "a.txt");
+        let ids = f.queue.enqueue(vec![with_overwrite(f.upload("a.txt", b"new"), Overwrite::IfUnchanged { size, modified })]);
+        f.wait_drained();
+
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Completed, None)));
+        assert_eq!(f.server.file("/srv/a.txt").as_deref(), Some(&b"new"[..]));
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn overwrite_if_unchanged_skips_on_foreign_change() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 5), vec![], None);
+        let (size, modified) = server_stamp(&f, "a.txt");
+        f.server.set_file("/srv/a.txt", b"other!", 9);
+        let ids = f.queue.enqueue(vec![with_overwrite(f.upload("a.txt", b"new"), Overwrite::IfUnchanged { size, modified })]);
+        f.wait_drained();
+
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Skipped, Some(REMOTE_CHANGED.into()))));
+        assert_eq!(f.server.file("/srv/a.txt").as_deref(), Some(&b"other!"[..]));
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn overwrite_if_unchanged_skips_when_file_vanished() {
+        let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 5), vec![], None);
+        let (size, modified) = server_stamp(&f, "a.txt");
+        f.server.remove_file("/srv/a.txt");
+        let ids = f.queue.enqueue(vec![with_overwrite(f.upload("a.txt", b"new"), Overwrite::IfUnchanged { size, modified })]);
+        f.wait_drained();
+
+        assert_eq!(f.observer.final_status(ids[0]), Some((Status::Skipped, Some(REMOTE_CHANGED.into()))));
+        assert_eq!(f.server.file("/srv/a.txt"), None);
+    }
+
+    #[test]
+    fn overwrite_ignores_remembered_policy() {
+        let f = fixture(
+            MemoryProtocol::new().with_dir("/srv").with_file("/srv/a.txt", b"old", 5).with_file("/srv/b.txt", b"old", 5),
+            vec![answer(ConflictAction::Skip, true)],
+            None,
+        );
+        let first = f.queue.enqueue(vec![f.upload("a.txt", b"new")]);
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(first[0]), Some((Status::Skipped, None)));
+
+        let second = f.queue.enqueue(vec![with_overwrite(f.upload("b.txt", b"new"), Overwrite::Always)]);
+        f.wait_drained();
+        assert_eq!(f.observer.final_status(second[0]), Some((Status::Completed, None)));
+        assert_eq!(f.server.file("/srv/b.txt").as_deref(), Some(&b"new"[..]));
+        assert_eq!(f.resolver.calls.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn processes_in_order_and_reports_summary() {
         let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/d.txt", b"dl", 1), vec![], None);
-        let download = TransferRequest { filename: "d.txt".into(), local_path: f.local.join("d.txt"), remote_path: "/srv/d.txt".into(), direction: Direction::Download };
+        let download = TransferRequest { filename: "d.txt".into(), local_path: f.local.join("d.txt"), remote_path: "/srv/d.txt".into(), direction: Direction::Download, overwrite: None };
         let ids = f.queue.enqueue(vec![f.upload("u1.txt", b"1"), f.upload("u2.txt", b"2"), download]);
         let summary = f.wait_drained();
 
@@ -1619,7 +1713,7 @@ mod tests {
     #[test]
     fn download_into_missing_dir_fails() {
         let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/d.txt", b"d", 1), vec![], None);
-        let request = TransferRequest { filename: "d.txt".into(), local_path: f.local.join("missing/d.txt"), remote_path: "/srv/d.txt".into(), direction: Direction::Download };
+        let request = TransferRequest { filename: "d.txt".into(), local_path: f.local.join("missing/d.txt"), remote_path: "/srv/d.txt".into(), direction: Direction::Download, overwrite: None };
         let ids = f.queue.enqueue(vec![request]);
         let summary = f.wait_drained();
         assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Failed));
@@ -1798,7 +1892,7 @@ mod tests {
         let f = fixture(MemoryProtocol::new().with_dir("/srv").with_file("/srv/d.txt", b"d", 1), vec![], None);
         let request = |f: &Fixture| match direction {
             Direction::Upload => f.upload("b.txt", b"2"),
-            Direction::Download => TransferRequest { filename: "d.txt".into(), local_path: f.local.join("d.txt"), remote_path: "/srv/d.txt".into(), direction },
+            Direction::Download => TransferRequest { filename: "d.txt".into(), local_path: f.local.join("d.txt"), remote_path: "/srv/d.txt".into(), direction, overwrite: None },
         };
         f.queue.enqueue(vec![f.upload("a.txt", b"1")]);
         f.wait_drained();
@@ -1840,7 +1934,7 @@ mod tests {
     #[test]
     fn failed_transfer_keeps_a_live_connection() {
         let f = fixture(MemoryProtocol::new().with_dir("/srv"), vec![], None);
-        let missing = TransferRequest { filename: "x.txt".into(), local_path: f.local.join("x.txt"), remote_path: "/srv/x.txt".into(), direction: Direction::Download };
+        let missing = TransferRequest { filename: "x.txt".into(), local_path: f.local.join("x.txt"), remote_path: "/srv/x.txt".into(), direction: Direction::Download, overwrite: None };
         let ids = f.queue.enqueue(vec![missing, f.upload("a.txt", b"1")]);
         f.wait_drained();
         assert_eq!(f.observer.final_status(ids[0]).map(|s| s.0), Some(Status::Failed));
