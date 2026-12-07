@@ -332,11 +332,16 @@ impl EditSessions {
         for key in ids {
             let Some(session) = inner.sessions.get_mut(&key) else { continue };
             let id = session.id;
+            // The first download (running or paused) cannot become an
+            // edit any more.
+            if session.state == EditState::Opening
+                || session.item.as_ref().is_some_and(|item| item.direction == Direction::Download)
+            {
+                self.cancel_item(session);
+                self.end(&mut inner, id, None);
+                continue;
+            }
             match session.state {
-                EditState::Opening => {
-                    self.cancel_item(session);
-                    self.end(&mut inner, id, None);
-                }
                 EditState::Paused => {
                     session.item = None;
                     session.state = EditState::Disconnected;
@@ -345,7 +350,7 @@ impl EditSessions {
                 }
                 _ if session.busy || session.item.is_some() => session.end_after_upload = true,
                 EditState::Open => self.end(&mut inner, id, None),
-                EditState::Disconnected => {}
+                EditState::Disconnected | EditState::Opening => {}
                 EditState::Dirty | EditState::Failed(_) | EditState::Uploading => {
                     session.state = EditState::Disconnected;
                     self.observer.session_changed(session.info());
@@ -712,8 +717,12 @@ impl EditSessions {
             }
             _ if !current => return,
             Status::Paused => {
-                session.state = EditState::Paused;
-                self.observer.session_changed(session.info());
+                // A paused first download stays `Opening`: the partial
+                // file must never count as an edit.
+                if owner.direction == Direction::Upload {
+                    session.state = EditState::Paused;
+                    self.observer.session_changed(session.info());
+                }
                 return;
             }
             _ => {}
@@ -771,7 +780,7 @@ impl EditSessions {
 
     /// A queue item left the queue. Finished items do not matter (clearing
     /// them leaves the sessions alone); a removed paused upload leaves its
-    /// changes unsent.
+    /// changes unsent, a removed paused first download ends the session.
     fn on_removed(&self, tid: TransferId) {
         let mut guard = self.inner.lock().unwrap();
         let inner = &mut *guard;
@@ -779,6 +788,11 @@ impl EditSessions {
         let Some(session) = inner.sessions.get_mut(&owner.edit.0) else { return };
         if session.item.as_ref().is_some_and(|item| item.id == tid) {
             session.item = None;
+            if owner.direction == Direction::Download {
+                // The first download will not finish: nothing to edit.
+                self.end(inner, owner.edit, None);
+                return;
+            }
             session.state = session.unsent_state();
             self.observer.session_changed(session.info());
         }
@@ -1115,6 +1129,79 @@ mod tests {
         assert!(f.observer.removed(id).unwrap().is_some(), "a reason for the toast");
         assert!(f.edits.sessions().is_empty());
         assert!(!f.cache_root.join(id.0.to_string()).exists());
+    }
+
+    /// Open `/srv/index.php` on a slow server with a large file and pause
+    /// the download once it wrote something.
+    fn paused_first_download(f: &Fixture) -> (EditId, TransferId) {
+        f.server.set_file("/srv/index.php", &vec![b'x'; 64 * 1024], 1_000);
+        f.server.set_chunk_delay(Duration::from_millis(20));
+        let id = f.edits.open("/srv/index.php").unwrap();
+        let download = f.transfers.added(Direction::Download)[0];
+        wait_until("download to start", || f.transfers.progressed(download));
+        assert!(f.queue.pause(download));
+        wait_until("download paused", || f.transfers.has(&QueueEvent::Status(download, Status::Paused)));
+        (id, download)
+    }
+
+    #[test]
+    fn paused_first_download_stays_opening() {
+        let f = fixture(server());
+        let (id, download) = paused_first_download(&f);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(f.state(id), Some(EditState::Opening));
+        assert!(f.edits.unsent().is_empty());
+        assert!(f.observer.opened(id).is_empty());
+
+        // Resuming it from the queue opens the file as usual.
+        f.server.set_chunk_delay(Duration::from_millis(1));
+        assert!(f.queue.resume(download));
+        assert_eq!(f.settle(id), Some(EditState::Open));
+        assert_eq!(f.observer.opened(id).len(), 1);
+        assert_eq!(std::fs::read(f.local(id)).unwrap(), vec![b'x'; 64 * 1024]);
+    }
+
+    #[test]
+    fn detach_with_paused_first_download_ends_session() {
+        let f = fixture(server());
+        let (id, download) = paused_first_download(&f);
+        f.edits.detach();
+        assert_eq!(f.state(id), None);
+        assert_eq!(f.observer.removed(id), Some(None));
+        assert!(!f.cache_root.join(id.0.to_string()).exists());
+        wait_until("download cancelled", || f.transfers.has(&QueueEvent::Status(download, Status::Cancelled)));
+        f.edits.attach(&f.queue, SITE.into());
+        assert!(f.edits.sessions().is_empty());
+        assert!(f.transfers.added(Direction::Upload).is_empty());
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), vec![b'x'; 64 * 1024]);
+    }
+
+    #[test]
+    fn removed_paused_first_download_ends_session() {
+        let f = fixture(server());
+        let (id, _download) = paused_first_download(&f);
+        // What a disconnect does with paused items.
+        assert_eq!(f.queue.discard_inactive().len(), 1);
+        wait_until("session to end", || f.observer.removed(id).is_some());
+        assert_eq!(f.observer.removed(id), Some(None));
+        assert!(f.edits.sessions().is_empty());
+        assert!(!f.cache_root.join(id.0.to_string()).exists());
+        assert!(f.transfers.added(Direction::Upload).is_empty());
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), vec![b'x'; 64 * 1024]);
+    }
+
+    #[test]
+    fn save_while_opening_does_nothing() {
+        let f = fixture(server());
+        let (id, _download) = paused_first_download(&f);
+        std::fs::write(f.local(id), b"partial edit").unwrap();
+        f.edits.file_changed(id);
+        f.edits.upload_now(id);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(f.state(id), Some(EditState::Opening));
+        assert_eq!(f.prompter.upload_calls(), 0);
+        assert_eq!(f.prompter.overwrite_calls(), 0);
+        assert!(f.transfers.added(Direction::Upload).is_empty());
     }
 
     #[test]
