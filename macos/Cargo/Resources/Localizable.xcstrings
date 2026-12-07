@@ -1670,6 +1670,194 @@
           }
         }
       }
+    },
+    "“%@” was changed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "„%@“ wurde geändert"
+          }
+        }
+      }
+    },
+    "Upload the change to the server?": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Änderung auf den Server hochladen?"
+          }
+        }
+      }
+    },
+    "Don't ask again for this file": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für diese Datei nicht mehr fragen"
+          }
+        }
+      }
+    },
+    "Don't Upload": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht hochladen"
+          }
+        }
+      }
+    },
+    "“%@” was changed on the server": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "„%@“ wurde auf dem Server geändert"
+          }
+        }
+      }
+    },
+    "Someone changed the file on the server since you opened it. Upload your change anyway and overwrite theirs?": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seit Sie die Datei geöffnet haben, hat jemand sie auf dem Server geändert. Ihre Änderung trotzdem hochladen und die andere überschreiben?"
+          }
+        }
+      }
+    },
+    "Edited Files": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bearbeitete Dateien"
+          }
+        }
+      }
+    },
+    "Opening": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird geöffnet"
+          }
+        }
+      }
+    },
+    "Uploading": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird hochgeladen"
+          }
+        }
+      }
+    },
+    "Changes not uploaded": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht hochgeladene Änderungen"
+          }
+        }
+      }
+    },
+    "Changes Not Uploaded": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht hochgeladene Änderungen"
+          }
+        }
+      }
+    },
+    "Discard": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwerfen"
+          }
+        }
+      }
+    },
+    "Changes to these files were not uploaded and will be lost: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Änderungen an diesen Dateien wurden nicht hochgeladen und gehen verloren: %@"
+          }
+        }
+      }
+    },
+    "Discard and Quit": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwerfen und beenden"
+          }
+        }
+      }
+    },
+    "edit.state.open": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geöffnet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        }
+      }
+    },
+    "edit.state.paused": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pausiert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused"
+          }
+        }
+      }
+    },
+    "edit.state.disconnected": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbindung getrennt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disconnected"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

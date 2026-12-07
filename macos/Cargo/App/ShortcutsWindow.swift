@@ -30,6 +30,7 @@ struct ShortcutsWindow: View {
             ("Toggle Sidebar", "⌃⌘S"),
             ("Go to parent directory", "⌘↑"),
             ("Quick Look", String(localized: "Space")),
+            ("New Folder", "⇧⌘N"),
         ]),
         Group(title: "Transfer", items: [
             ("Upload Selected Files", "⌘U"),

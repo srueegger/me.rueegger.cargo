@@ -105,6 +105,10 @@ final class TransferRow: Identifiable {
         if error == overwrittenFileRemovedNote() {
             return String(localized: "The existing file was overwritten and has been removed.")
         }
+        // An edited file changed on the server: the edit sessions ask
+        if error == remoteChangedNote() {
+            return nil
+        }
         return error
     }
 
@@ -235,6 +239,8 @@ final class TransferQueueModel {
     /// A detached queue is done with its connection: once nothing in it
     /// waits or runs (Linux: the last reference to the connection drops).
     @ObservationIgnored var onRelease: ((FfiConnection) -> Void)?
+    /// The edit sessions that use each new connection's queue.
+    @ObservationIgnored var edits: EditSessionsModel?
 
     private struct Core {
         let queue: FfiTransferQueue
@@ -281,19 +287,23 @@ final class TransferQueueModel {
         nextTag += 1
         let bridge = QueueBridge(tag: tag, model: self)
         let core = Core(
-            queue: FfiTransferQueue(connection: connection, observer: bridge, resolver: bridge),
+            queue: FfiTransferQueue(connection: connection, observer: bridge, resolver: bridge, edits: edits?.core),
             connection: connection
         )
         cores[tag] = core
         current = (tag, core)
         currentTag = tag
+        edits?.attach(core.queue, siteKey: connection.hostLabel())
     }
 
     /// Stop using the current queue (disconnect or switch). Paused, failed
     /// and cancelled rows go; their partial files stay. Waiting and running
     /// transfers go on until the round ends; the connection is released then.
+    /// The edit sessions are detached first, so a paused upload of theirs
+    /// keeps its changes as "Disconnected".
     func detach() {
         guard let (tag, core) = current else { return }
+        edits?.detach()
         current = nil
         currentTag = nil
         discardInactive(of: core)

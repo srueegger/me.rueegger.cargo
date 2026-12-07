@@ -96,6 +96,8 @@ final class FileListModel {
     @ObservationIgnored var onTransferSelected: (() -> Void)?
     /// Whether `onTransferSelected` can do something now.
     @ObservationIgnored var canTransferSelected: (() -> Bool)?
+    /// The context menu's "Edit" for one server file (remote lists only).
+    @ObservationIgnored var onEdit: ((FfiEntry) -> Void)?
     /// Rename, delete, permissions and new folder of this list; the Mac
     /// itself for a local list, the connection's server for a remote one.
     @ObservationIgnored var operations: (any FileOperations)?

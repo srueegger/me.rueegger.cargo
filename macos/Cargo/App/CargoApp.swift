@@ -46,7 +46,8 @@ enum HelpMenu {
     }
 }
 
-/// Owns the model, so quitting can ask about running transfers.
+/// Owns the model, so quitting can ask about running transfers and
+/// unsent changes of edited files.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     let model = AppModel()
@@ -57,10 +58,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        quitConfirmation.shouldTerminate(needsConfirmation: model.transfers.quitNeedsConfirmation)
+        quitConfirmation.shouldTerminate(
+            transfersRunning: model.transfers.quitNeedsConfirmation,
+            unsentFiles: model.edits.unsent.map(\.filename)
+        )
     }
 
+    /// Nothing is uploaded on the way out: the edit sessions end and
+    /// their cache goes, like the Quick Look one.
     func applicationWillTerminate(_ notification: Notification) {
+        model.edits.discardAll()
         PreviewCache.removeAll()
     }
 
@@ -97,6 +104,11 @@ struct MainView: View {
                 ConflictSheet(request: request) { answer in
                     model.transfers.answerConflict(answer, id: request.id)
                 }
+            case .edit(let question):
+                EditQuestionSheet(question: question) { reply in
+                    model.edits.answer(reply, id: question.id)
+                }
+                .onDisappear { model.edits.dismissed(question.id) }
             case .password(let site):
                 ConnectSheet(site: site) { secret in
                     Task { await model.connect(site, secret: secret) }
@@ -111,10 +123,12 @@ struct MainView: View {
         .onAppear {
             model.transfers.canAskConflicts = true
             model.hostKeys.canAsk = true
+            model.edits.canAsk = true
         }
         .onDisappear {
             model.transfers.canAskConflicts = false
             model.hostKeys.canAsk = false
+            model.edits.canAsk = false
         }
         .alert(
             model.errorMessage ?? "",
@@ -136,6 +150,7 @@ struct MainView: View {
     private var waitingSheets: [String] {
         model.hostKeys.questions.map { "host-key-\($0.id)" }
             + model.transfers.conflicts.map { "conflict-\($0.id)" }
+            + model.edits.questions.map { "edit-\($0.id)" }
             + [model.passwordPrompt.map { "password-\($0.id)" }, model.siteManager.map { "site-manager-\($0.id)" }].compactMap { $0 }
     }
 
