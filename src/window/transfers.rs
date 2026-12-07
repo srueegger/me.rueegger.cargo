@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gtk::{glib, prelude::*, subclass::prelude::*};
 use libadwaita as adw;
 
@@ -197,7 +199,12 @@ impl CargoWindow {
             self,
             move || window.update_transfer_area()
         ));
-        edits.connect_released(glib::clone!(
+        // A detached queue stays while the edit sessions still upload or
+        // ask over it; every report of theirs may let it go.
+        let queue = imp.transfer_queue.get().unwrap();
+        let edits_weak = Rc::downgrade(edits);
+        queue.set_keep(move |core| edits_weak.upgrade().is_some_and(|edits| edits.holds_queue(core)));
+        edits.connect_settled(glib::clone!(
             #[weak(rename_to = window)]
             self,
             move || window.imp().transfer_queue.get().unwrap().forget_unused()

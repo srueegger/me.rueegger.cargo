@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use cargo_core::edit::{
@@ -122,20 +121,12 @@ pub struct GtkEditSessions {
     store: gio::ListStore,
     /// The sessions as last reported, by id.
     sessions: RefCell<HashMap<EditId, EditSessionInfo>>,
-    /// How many changes each session reported so far.
-    reports: RefCell<HashMap<EditId, u64>>,
     /// Folder monitors of the opened sessions.
     watches: RefCell<HashMap<EditId, DirWatch>>,
     /// Site of the connected queue.
     site: RefCell<Option<String>>,
-    /// The connected queue.
-    queue: RefCell<Option<Arc<TransferQueue>>>,
-    /// Queues of closed connections kept for sessions that may still
-    /// upload over them (an upload started on the disconnect, or the
-    /// question about a change on the server after it), by site.
-    pinned: RefCell<Vec<(String, Arc<TransferQueue>)>>,
-    /// Called after a pinned queue was let go.
-    on_released: RefCell<Option<Box<dyn Fn()>>>,
+    /// Called after every report of the sessions.
+    on_settled: RefCell<Option<Box<dyn Fn()>>>,
     /// Called after sessions were added or removed.
     on_changed: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -168,12 +159,9 @@ impl GtkEditSessions {
             core: EditSessions::new(root, bridge.clone(), bridge),
             store: gio::ListStore::new::<glib::BoxedAnyObject>(),
             sessions: RefCell::new(HashMap::new()),
-            reports: RefCell::new(HashMap::new()),
             watches: RefCell::new(HashMap::new()),
             site: RefCell::new(None),
-            queue: RefCell::new(None),
-            pinned: RefCell::new(Vec::new()),
-            on_released: RefCell::new(None),
+            on_settled: RefCell::new(None),
             on_changed: RefCell::new(None),
         });
 
@@ -217,46 +205,37 @@ impl GtkEditSessions {
     /// sessions of the same site can be uploaded again.
     pub fn attach(&self, queue: &Arc<TransferQueue>, site_key: String) {
         self.core.attach(queue, site_key.clone());
-        *self.site.borrow_mut() = Some(site_key.clone());
-        *self.queue.borrow_mut() = Some(queue.clone());
-        // The sessions of this site use the new queue from now on.
-        self.release_pinned(|site| site == site_key);
+        *self.site.borrow_mut() = Some(site_key);
         self.refresh_rows();
+        self.settled();
     }
 
     /// The connection is gone: sessions without unsent changes end, the
-    /// others stay as "Disconnected". The queue stays alive while sessions
-    /// of its site may still upload over it.
+    /// others stay as "Disconnected"; uploads under way go on and end their
+    /// sessions when done.
     pub fn detach(&self) {
         self.core.detach();
-        let site = self.site.borrow_mut().take();
-        let queue = self.queue.borrow_mut().take();
-        if let (Some(site), Some(queue)) = (site, queue) {
-            if self.may_upload(&site) {
-                self.pinned.borrow_mut().push((site, queue));
-            }
-        }
+        *self.site.borrow_mut() = None;
         self.refresh_rows();
+        self.settled();
     }
 
-    /// `f` runs after the sessions let go of a queue of a closed connection.
-    pub fn connect_released(&self, f: impl Fn() + 'static) {
-        *self.on_released.borrow_mut() = Some(Box::new(f));
+    /// Whether the sessions still need `queue`: an upload of theirs waits,
+    /// runs or is paused in it, or a save or question is being handled.
+    /// A detached queue is kept until this is false.
+    pub fn holds_queue(&self, queue: &Arc<TransferQueue>) -> bool {
+        self.core.holds_queue(queue)
     }
 
-    /// Sessions of `site` that are not just waiting for a reconnect.
-    fn may_upload(&self, site: &str) -> bool {
-        self.core.sessions().iter().any(|s| s.site_key == site && s.state != EditState::Disconnected)
+    /// `f` runs after every report of the sessions (and after attach,
+    /// detach and discard_all): what `holds_queue` says may have changed.
+    pub fn connect_settled(&self, f: impl Fn() + 'static) {
+        *self.on_settled.borrow_mut() = Some(Box::new(f));
     }
 
-    /// Let go of the pinned queues whose site matches `release`.
-    fn release_pinned(&self, release: impl Fn(&str) -> bool) {
-        let before = self.pinned.borrow().len();
-        self.pinned.borrow_mut().retain(|(site, _)| !release(site));
-        if self.pinned.borrow().len() != before {
-            if let Some(f) = self.on_released.borrow().as_ref() {
-                f();
-            }
+    fn settled(&self) {
+        if let Some(f) = self.on_settled.borrow().as_ref() {
+            f();
         }
     }
 
@@ -273,32 +252,6 @@ impl GtkEditSessions {
 
     pub fn upload_now(&self, id: EditId) {
         self.core.upload_now(id);
-    }
-
-    /// Upload the changes of `ids` and wait (at most `limit`) until each
-    /// of them has reported its next state: its upload is in the queue, it
-    /// turned out unchanged, a question was answered, or it ended. Before
-    /// a disconnect, so the uploads are queued while the queue is current.
-    pub async fn upload_and_wait(&self, ids: &[EditId], limit: Duration) {
-        let marks: Vec<(EditId, u64)> = ids.iter().map(|id| (*id, self.report_count(*id))).collect();
-        for id in ids {
-            self.core.upload_now(*id);
-        }
-        let deadline = Instant::now() + limit;
-        while Instant::now() < deadline {
-            let done = marks
-                .iter()
-                .all(|(id, mark)| !self.sessions.borrow().contains_key(id) || self.report_count(*id) > *mark);
-            if done {
-                return;
-            }
-            glib::timeout_future(Duration::from_millis(50)).await;
-        }
-        log::warn!("Edited files were not queued for upload in time");
-    }
-
-    fn report_count(&self, id: EditId) -> u64 {
-        self.reports.borrow().get(&id).copied().unwrap_or(0)
     }
 
     /// End a session without asking; its folder is deleted.
@@ -319,7 +272,7 @@ impl GtkEditSessions {
     pub fn discard_all(&self) {
         self.watches.borrow_mut().clear();
         self.core.discard_all();
-        self.release_pinned(|_| true);
+        self.settled();
     }
 
     fn row_object(&self, info: &EditSessionInfo) -> glib::BoxedAnyObject {
@@ -351,8 +304,8 @@ impl GtkEditSessions {
     fn handle(&self, window: Option<&CargoWindow>, event: EditEvent) {
         let settles = matches!(event, EditEvent::Changed(_) | EditEvent::Removed(..));
         self.dispatch(window, event);
-        if settles && !self.pinned.borrow().is_empty() {
-            self.release_pinned(|site| !self.may_upload(site));
+        if settles {
+            self.settled();
         }
     }
 
@@ -361,7 +314,6 @@ impl GtkEditSessions {
             EditEvent::Changed(info) => {
                 let row = self.row_object(&info);
                 let id = info.id;
-                *self.reports.borrow_mut().entry(id).or_default() += 1;
                 self.sessions.borrow_mut().insert(id, info);
                 match self.position(id) {
                     Some(position) => self.store.splice(position, 1, &[row]),
@@ -374,7 +326,6 @@ impl GtkEditSessions {
             EditEvent::Removed(id, reason) => {
                 self.watches.borrow_mut().remove(&id);
                 let info = self.sessions.borrow_mut().remove(&id);
-                self.reports.borrow_mut().remove(&id);
                 if let Some(position) = self.position(id) {
                     self.store.remove(position);
                 }

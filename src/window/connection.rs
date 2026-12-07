@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use gtk::{glib, prelude::*, subclass::prelude::*};
 use libadwaita as adw;
@@ -22,20 +21,29 @@ impl CargoWindow {
         }
     }
 
-    /// Close the browse connection at the user's request. Edited files of
-    /// this site with changes that are not on the server are asked about
-    /// first: upload them (the uploads go on after the disconnect), discard
-    /// them, or stay connected.
+    /// Close the browse connection at the user's request, after asking
+    /// about unsent changes of edited files.
     pub(crate) fn disconnect(&self) {
+        self.leave_site(|window| window.close_connection());
+    }
+
+    /// The user leaves the connected site (disconnect or switch to another
+    /// one). Edited files of this site with changes that are not on the
+    /// server are asked about first: upload them (the uploads go on over
+    /// the old queue after leaving), discard them, or cancel and stay.
+    /// `then` runs unless the user cancels.
+    fn leave_site(&self, then: impl FnOnce(&CargoWindow) + 'static) {
         let edits = self.imp().edit_sessions.get().unwrap();
-        let site = edits.site();
-        let unsent: Vec<_> = edits
-            .unsent()
-            .into_iter()
-            .filter(|info| Some(&info.site_key) == site.as_ref() && info.state != EditState::Disconnected)
-            .collect();
+        let unsent = match edits.site() {
+            Some(site) => edits
+                .unsent()
+                .into_iter()
+                .filter(|info| info.site_key == site && info.state != EditState::Disconnected)
+                .collect(),
+            None => Vec::new(),
+        };
         if unsent.is_empty() {
-            self.close_connection();
+            then(self);
             return;
         }
         let window_weak = self.downgrade();
@@ -43,30 +51,17 @@ impl CargoWindow {
             let Some(window) = window_weak.upgrade() else { return };
             let names: Vec<String> = unsent.iter().map(|info| info.filename.clone()).collect();
             let choice = dialogs::ask_unsent_changes_dialog(&window, &names, true).await;
-            // The connection may have gone meanwhile.
-            if window.get_connection().is_none() {
-                return;
-            }
-            let edits = window.imp().edit_sessions.get().unwrap().clone();
+            let edits = window.imp().edit_sessions.get().unwrap();
             match choice {
                 UnsentChoice::Cancel => return,
                 UnsentChoice::Discard => unsent.iter().for_each(|info| edits.close(info.id)),
-                // The uploads have to be in the queue before it is
-                // detached; the sessions end once they are done.
-                UnsentChoice::Upload => {
-                    // Uploads already queued or paused go on as they are.
-                    let ids: Vec<_> = unsent
-                        .iter()
-                        .filter(|info| matches!(info.state, EditState::Dirty | EditState::Failed(_)))
-                        .map(|info| info.id)
-                        .collect();
-                    edits.upload_and_wait(&ids, Duration::from_secs(10)).await;
-                    if window.get_connection().is_none() {
-                        return;
-                    }
-                }
+                // Dirty and failed ones are queued, a paused upload resumes,
+                // a running one goes on. The queue is kept after the detach
+                // until the sessions no longer need it (holds_queue); they
+                // end once their uploads are done.
+                UnsentChoice::Upload => unsent.iter().for_each(|info| edits.upload_now(info.id)),
             }
-            window.close_connection();
+            then(&window);
         });
     }
 
@@ -125,7 +120,18 @@ impl CargoWindow {
         );
     }
 
+    /// Connect to `profile`. While another site is connected, unsent
+    /// changes of its edited files are asked about first, as on a
+    /// disconnect; "Cancel" keeps the current connection.
     pub(crate) fn initiate_connection(&self, profile: SiteProfile, password: Option<String>) {
+        if self.get_connection().is_some() {
+            self.leave_site(move |window| window.connect_to(profile, password));
+        } else {
+            self.connect_to(profile, password);
+        }
+    }
+
+    fn connect_to(&self, profile: SiteProfile, password: Option<String>) {
         let config = profile.to_connection_config(password);
         let site_id = profile.id.clone();
         let local_dir = profile.local_dir.clone();
@@ -151,8 +157,8 @@ impl CargoWindow {
                         return;
                     };
                     let conn = Arc::new(handle);
-                    // Edited files of the previous site keep their
-                    // unsent changes, as on a lost connection.
+                    // Leaving the previous site was asked about in
+                    // leave_site; its uploading sessions keep their queue.
                     let edits = window.imp().edit_sessions.get().unwrap();
                     if edits.site().is_some() {
                         edits.detach();

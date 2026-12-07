@@ -131,6 +131,12 @@ pub fn error_text(error: Option<String>) -> String {
     }
 }
 
+/// A queue that is no longer current goes once it has no rows, nothing
+/// waits or runs in it, and nothing else still needs it.
+pub fn forgettable(is_current: bool, has_rows: bool, running: bool, kept: bool) -> bool {
+    !is_current && !has_rows && !running && !kept
+}
+
 /// Remaining time of a transfer: "12 s left", "3 min left", "1 h 5 min left".
 pub fn format_remaining(secs: u64) -> String {
     if secs < 60 {
@@ -156,6 +162,8 @@ pub struct GtkTransferQueue {
     holds: RefCell<HashMap<QueueTag, gio::ApplicationHoldGuard>>,
     /// Called after the rows or their statuses changed.
     on_changed: RefCell<Option<Box<dyn Fn()>>>,
+    /// Whether a queue of a closed connection is still needed elsewhere.
+    keep: RefCell<Option<Box<dyn Fn(&Arc<TransferQueue>) -> bool>>>,
     tx: async_channel::Sender<(QueueTag, QueueEvent)>,
     next_tag: Cell<QueueTag>,
 }
@@ -176,6 +184,7 @@ impl GtkTransferQueue {
             cores: RefCell::new(HashMap::new()),
             holds: RefCell::new(HashMap::new()),
             on_changed: RefCell::new(None),
+            keep: RefCell::new(None),
             tx,
             next_tag: Cell::new(1),
         });
@@ -378,15 +387,25 @@ impl GtkTransferQueue {
         let has_rows = self.items.borrow().values().any(|(_, t)| *t == tag);
         // Rows of just queued items may still be on their way.
         let running = self.cores.borrow().get(&tag).is_some_and(|core| core.is_running());
-        // Held elsewhere too: edit sessions that may still upload over it.
-        let pinned = self.cores.borrow().get(&tag).is_some_and(|core| Arc::strong_count(core) > 1);
-        if !is_current && !has_rows && !running && !pinned {
+        let kept = self.kept(tag);
+        if forgettable(is_current, has_rows, running, kept) {
             self.cores.borrow_mut().remove(&tag);
         }
     }
 
+    /// `keep` says whether something else (the edit sessions) still needs
+    /// a queue of a closed connection.
+    pub fn set_keep(&self, keep: impl Fn(&Arc<TransferQueue>) -> bool + 'static) {
+        *self.keep.borrow_mut() = Some(Box::new(keep));
+    }
+
+    fn kept(&self, tag: QueueTag) -> bool {
+        let Some(core) = self.cores.borrow().get(&tag).cloned() else { return false };
+        self.keep.borrow().as_ref().is_some_and(|keep| keep(&core))
+    }
+
     /// Forget the queues of closed connections that nothing needs any
-    /// more (after the edit sessions let go of one).
+    /// more, and release their holds (after the edit sessions changed).
     pub fn forget_unused(&self) {
         let tags: Vec<QueueTag> = self.cores.borrow().keys().copied().collect();
         for tag in tags {
@@ -397,9 +416,11 @@ impl GtkTransferQueue {
 
     /// Hold the application while the queue has something waiting or
     /// running; a fully paused round does not keep the process alive.
+    /// A queue the edit sessions still need (an upload asks about a change
+    /// on the server) holds the application too.
     fn update_hold(&self, tag: QueueTag) {
         let running = self.cores.borrow().get(&tag).is_some_and(|core| core.is_running());
-        if running {
+        if running || self.kept(tag) {
             if !self.holds.borrow().contains_key(&tag) {
                 if let Some(app) = gio::Application::default() {
                     self.holds.borrow_mut().insert(tag, app.hold());
@@ -584,6 +605,19 @@ mod tests {
         for status in [Queued, Active, Completed, Skipped] {
             assert!(!leaves_detached_queue(status), "{status:?}");
         }
+    }
+
+    #[test]
+    fn idle_detached_queue_is_forgotten() {
+        assert!(forgettable(false, false, false, false));
+    }
+
+    #[test]
+    fn queue_is_kept_while_current_busy_or_needed() {
+        assert!(!forgettable(true, false, false, false), "current");
+        assert!(!forgettable(false, true, false, false), "rows");
+        assert!(!forgettable(false, false, true, false), "running");
+        assert!(!forgettable(false, false, false, true), "held by edit sessions");
     }
 
     #[test]
