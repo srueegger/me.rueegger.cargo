@@ -478,6 +478,16 @@ mod tests {
         wait_for(|| edits.sessions().iter().any(|s| s.id == id && s.state == FfiEditState::Open));
         assert_eq!(*prompter.asked.lock().unwrap(), vec!["index.php".to_string()]);
 
+        // Saved but not reported: unsent; "Close" with "Upload" sends it and
+        // ends the session.
+        std::fs::write(&local, b"<?php 3").unwrap();
+        assert_eq!(edits.unsent().iter().map(|s| s.id).collect::<Vec<_>>(), vec![id]);
+        edits.close_after_upload(id);
+        wait_for(|| edits.sessions().is_empty());
+        assert_eq!(server.file("/srv/index.php").unwrap(), b"<?php 3");
+
+        let id = edits.open("/srv/index.php".into()).expect("attached");
+        wait_for(|| edits.sessions().iter().any(|s| s.id == id && s.state == FfiEditState::Open));
         edits.close(id);
         assert!(edits.sessions().is_empty());
         edits.detach();

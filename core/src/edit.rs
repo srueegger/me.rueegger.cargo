@@ -168,6 +168,9 @@ struct Session {
     /// The site was detached while an upload ran: end the session once it
     /// is done.
     end_after_upload: bool,
+    /// "Close" answered with "Upload": end the session once everything is
+    /// uploaded. Dropped when the changes stay unsent.
+    close_after_upload: bool,
 }
 
 impl Session {
@@ -190,6 +193,30 @@ impl Session {
         } else {
             EditState::Dirty
         }
+    }
+
+    /// The changes stay unsent (`Dirty`, `Failed` or `Disconnected`): a
+    /// "close after upload" no longer applies, the session stays.
+    fn keep_unsent(&mut self, state: EditState) {
+        self.close_after_upload = false;
+        self.state = state;
+    }
+
+    /// The local copy differs from the last download or upload (read now,
+    /// on the calling thread). An unreadable copy holds nothing to lose.
+    fn differs_locally(local_path: &Path, base_hash: Option<u64>) -> bool {
+        std::fs::read(local_path).is_ok_and(|data| Some(hash_bytes(&data)) != base_hash)
+    }
+
+    /// Changes that are not (or not yet) on the server, as far as the
+    /// state tells: an unsent state, a save, question or transfer end being
+    /// handled, or a save waiting for that.
+    fn unsent_by_state(&self) -> bool {
+        let state = matches!(
+            self.state,
+            EditState::Dirty | EditState::Failed(_) | EditState::Disconnected | EditState::Uploading | EditState::Paused
+        );
+        state || (self.state != EditState::Opening && (self.busy || self.followup))
     }
 }
 
@@ -246,12 +273,16 @@ pub struct EditSessions {
     rt: tokio::runtime::Handle,
 }
 
+/// Content fingerprint.
+fn hash_bytes(data: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(data);
+    hasher.finish()
+}
+
 /// Content fingerprint of a file.
 async fn hash_file(path: &Path) -> std::io::Result<u64> {
-    let data = tokio::fs::read(path).await?;
-    let mut hasher = DefaultHasher::new();
-    hasher.write(&data);
-    Ok(hasher.finish())
+    Ok(hash_bytes(&tokio::fs::read(path).await?))
 }
 
 /// Parent folder and name of a remote path.
@@ -322,7 +353,8 @@ impl EditSessions {
 
     /// The connection goes away. Sessions without unsent changes end (their
     /// folder is deleted), a running download is cancelled. `Dirty`,
-    /// `Failed` and `Paused` sessions become `Disconnected`. Sessions with a
+    /// `Failed` and `Paused` sessions become `Disconnected`, and so do `Open`
+    /// ones whose local copy changed without a reported save. Sessions with a
     /// queued or running upload end once it is done (or become
     /// `Disconnected` if it does not succeed).
     pub fn detach(self: &Arc<Self>) {
@@ -344,15 +376,20 @@ impl EditSessions {
             match session.state {
                 EditState::Paused => {
                     session.item = None;
-                    session.state = EditState::Disconnected;
+                    session.keep_unsent(EditState::Disconnected);
                     self.observer.session_changed(session.info());
                     inner.owners.retain(|_, o| o.edit != id);
                 }
                 _ if session.busy || session.item.is_some() => session.end_after_upload = true,
+                // Saved, but not reported yet: kept like unsent changes.
+                EditState::Open if Session::differs_locally(&session.local_path, session.base_hash) => {
+                    session.keep_unsent(EditState::Disconnected);
+                    self.observer.session_changed(session.info());
+                }
                 EditState::Open => self.end(&mut inner, id, None),
                 EditState::Disconnected | EditState::Opening => {}
                 EditState::Dirty | EditState::Failed(_) | EditState::Uploading => {
-                    session.state = EditState::Disconnected;
+                    session.keep_unsent(EditState::Disconnected);
                     self.observer.session_changed(session.info());
                     inner.owners.retain(|_, o| o.edit != id);
                 }
@@ -368,7 +405,14 @@ impl EditSessions {
         let (weak, site_key) = inner.attached.clone()?;
         let queue = weak.upgrade()?;
         if let Some(session) = inner.sessions.values().find(|s| s.site_key == site_key && s.remote_path == remote_path) {
-            if matches!(session.state, EditState::Open | EditState::Dirty) {
+            // Never a second download; the editor again in every state but
+            // the first download (whose partial file is no edit).
+            let reopen = match session.state {
+                EditState::Opening => false,
+                EditState::Disconnected => session.local_path.exists(),
+                _ => true,
+            };
+            if reopen {
                 self.observer.open_file(session.id, session.local_path.clone());
             }
             return Some(session.id);
@@ -411,6 +455,7 @@ impl EditSessions {
             busy: false,
             followup: false,
             end_after_upload: false,
+            close_after_upload: false,
         };
         self.observer.session_changed(session.info());
         inner.sessions.insert(id.0, session);
@@ -428,6 +473,25 @@ impl EditSessions {
     /// upload is resumed in its queue (a save during the pause was noted
     /// and is checked after it). Does nothing for a `Disconnected` session.
     pub fn upload_now(self: &Arc<Self>, id: EditId) {
+        self.save(id, false);
+    }
+
+    /// "Close" answered with "Upload": upload like
+    /// [`upload_now`](Self::upload_now), then end the session once it is
+    /// `Open` with nothing left to do (a save during the upload is uploaded
+    /// first, without the upload question). If the upload fails, is
+    /// cancelled or a foreign change is not overwritten, the session stays
+    /// with its changes unsent (and no longer closes by itself). Does
+    /// nothing for an `Opening` or `Disconnected` session.
+    pub fn close_after_upload(self: &Arc<Self>, id: EditId) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(session) = inner.sessions.get_mut(&id.0) else { return };
+            if matches!(session.state, EditState::Opening | EditState::Disconnected) {
+                return;
+            }
+            session.close_after_upload = true;
+        }
         self.save(id, false);
     }
 
@@ -460,24 +524,36 @@ impl EditSessions {
         self.inner.lock().unwrap().sessions.values().map(Session::info).collect()
     }
 
-    /// Sessions whose changes are not (or not yet) on the server.
+    /// Sessions whose changes are not (or not yet) on the server: an
+    /// unsent state, a save or question being handled, and also an `Open`
+    /// session whose local copy differs from the last download or upload
+    /// although no save was reported yet (the frontend's quiet second, or
+    /// no folder monitor). That last check reads the files, on the calling
+    /// thread.
     pub fn unsent(&self) -> Vec<EditSessionInfo> {
-        self.inner
-            .lock()
-            .unwrap()
-            .sessions
-            .values()
-            .filter(|s| {
-                matches!(
-                    s.state,
-                    EditState::Dirty
-                        | EditState::Failed(_)
-                        | EditState::Disconnected
-                        | EditState::Uploading
-                        | EditState::Paused
-                )
+        let candidates: Vec<(EditSessionInfo, Option<Option<u64>>)> = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .sessions
+                .values()
+                .filter_map(|s| {
+                    if s.unsent_by_state() {
+                        Some((s.info(), None))
+                    } else if s.state == EditState::Open {
+                        Some((s.info(), Some(s.base_hash)))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        candidates
+            .into_iter()
+            .filter(|(info, base)| match base {
+                None => true,
+                Some(base) => Session::differs_locally(&info.local_path, *base),
             })
-            .map(Session::info)
+            .map(|(info, _)| info)
             .collect()
     }
 
@@ -578,19 +654,32 @@ impl EditSessions {
         let auto_upload = {
             let mut inner = self.inner.lock().unwrap();
             let Some(session) = inner.sessions.get_mut(&id.0) else { return true };
-            let unchanged = match &hash {
-                Ok(hash) => session.base_hash == Some(*hash),
+            let hash = match hash {
+                Ok(hash) => hash,
                 Err(e) => {
+                    // Never "unchanged": what the editor saved is unknown.
                     log::warn!("Cannot read {}: {e}", path.display());
-                    true
+                    let state = if session.end_after_upload {
+                        EditState::Disconnected
+                    } else {
+                        EditState::Failed(e.to_string())
+                    };
+                    session.keep_unsent(state);
+                    self.observer.session_changed(session.info());
+                    // Saved again meanwhile: another round, still busy.
+                    if session.followup {
+                        return false;
+                    }
+                    session.busy = false;
+                    return true;
                 }
             };
-            if unchanged {
+            if session.base_hash == Some(hash) {
                 if session.end_after_upload {
                     self.end(&mut inner, id, None);
                     return true;
                 }
-                if matches!(session.state, EditState::Dirty | EditState::Failed(_)) && hash.is_ok() {
+                if matches!(session.state, EditState::Dirty | EditState::Failed(_)) {
                     session.state = EditState::Open;
                     self.observer.session_changed(session.info());
                 }
@@ -599,6 +688,9 @@ impl EditSessions {
                     return false;
                 }
                 session.busy = false;
+                if session.close_after_upload {
+                    self.end(&mut inner, id, None);
+                }
                 return true;
             }
             session.auto_upload
@@ -612,7 +704,8 @@ impl EditSessions {
                     // The answer covers saves while the question was open.
                     session.busy = false;
                     session.followup = false;
-                    session.state = session.unsent_state();
+                    let state = session.unsent_state();
+                    session.keep_unsent(state);
                     self.observer.session_changed(session.info());
                     return true;
                 }
@@ -648,14 +741,14 @@ impl EditSessions {
                     Ok(hash) => hash,
                     Err(e) => {
                         session.busy = false;
-                        session.state = EditState::Failed(e.to_string());
+                        session.keep_unsent(EditState::Failed(e.to_string()));
                         self.observer.session_changed(session.info());
                         return;
                     }
                 };
                 let Some(queue) = session.queue.upgrade() else {
                     session.busy = false;
-                    session.state = EditState::Disconnected;
+                    session.keep_unsent(EditState::Disconnected);
                     self.observer.session_changed(session.info());
                     return;
                 };
@@ -706,7 +799,8 @@ impl EditSessions {
         if let Some(session) = inner.sessions.get_mut(&id.0) {
             session.busy = false;
             session.followup = false;
-            session.state = session.unsent_state();
+            let state = session.unsent_state();
+            session.keep_unsent(state);
             self.observer.session_changed(session.info());
         }
         false
@@ -788,18 +882,20 @@ impl EditSessions {
             }
             (Direction::Upload, Status::Failed) => {
                 session.followup = false;
-                session.state = if session.end_after_upload {
+                let state = if session.end_after_upload {
                     EditState::Disconnected
                 } else {
                     EditState::Failed(error.unwrap_or_default())
                 };
+                session.keep_unsent(state);
                 self.observer.session_changed(session.info());
             }
             (Direction::Upload, _) => {
                 // Cancelled (or skipped for another reason): the changes
                 // are still local and can be sent again.
                 session.followup = false;
-                session.state = session.unsent_state();
+                let state = session.unsent_state();
+                session.keep_unsent(state);
                 self.observer.session_changed(session.info());
             }
         }
@@ -820,7 +916,8 @@ impl EditSessions {
                 self.end(inner, owner.edit, None);
                 return;
             }
-            session.state = session.unsent_state();
+            let state = session.unsent_state();
+            session.keep_unsent(state);
             self.observer.session_changed(session.info());
         }
     }
@@ -857,11 +954,16 @@ impl EditSessions {
         session.base_stamp = stamp;
         session.base_hash = session.pending_hash;
         session.busy = false;
-        let again = std::mem::take(&mut session.followup);
+        let mut again = std::mem::take(&mut session.followup);
+        if again && session.end_after_upload {
+            // A save reported during the upload may hold nothing new (the
+            // late report of the uploaded one).
+            again = Session::differs_locally(&session.local_path, session.base_hash);
+        }
         if session.end_after_upload {
             if again {
                 // Saved again during the upload: those changes stay.
-                session.state = EditState::Disconnected;
+                session.keep_unsent(EditState::Disconnected);
                 self.observer.session_changed(session.info());
             } else {
                 self.end(&mut inner, id, None);
@@ -872,9 +974,14 @@ impl EditSessions {
         self.observer.session_changed(session.info());
         if again {
             // Stays busy, so the sessions never look idle in between.
+            // Closing with "Upload" covers the saves during the upload: no
+            // question for them.
             session.busy = true;
+            let ask = !session.close_after_upload;
             let sessions = self.clone();
-            self.rt.spawn(async move { sessions.run_save(id, true).await });
+            self.rt.spawn(async move { sessions.run_save(id, ask).await });
+        } else if session.close_after_upload {
+            self.end(&mut inner, id, None);
         }
     }
 
@@ -949,12 +1056,17 @@ mod tests {
         overwrite_calls: AtomicUsize,
         /// While set, `ask_overwrite_changed` waits (a dialog left open).
         hold_overwrite: std::sync::atomic::AtomicBool,
+        /// While set, `ask_upload` waits (a dialog left open).
+        hold_upload: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
     impl EditPrompter for ScriptedPrompter {
         async fn ask_upload(&self, _filename: &str) -> UploadAnswer {
             self.upload_calls.fetch_add(1, Ordering::SeqCst);
+            while self.hold_upload.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
             self.uploads.lock().unwrap().pop_front().unwrap_or(UploadAnswer::Skip)
         }
         async fn ask_overwrite_changed(&self, _filename: &str) -> bool {
@@ -1469,6 +1581,26 @@ mod tests {
     }
 
     #[test]
+    fn detach_after_upload_now_during_upload_ends_session() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        f.server.set_chunk_delay(Duration::from_millis(20));
+        f.prompter.answer_upload(UploadAnswer::Upload { dont_ask_again: false });
+        let data = vec![b'u'; 64 * 1024];
+        f.save(id, &data);
+        wait_until("upload to start", || {
+            f.transfers.added(Direction::Upload).first().is_some_and(|u| f.transfers.progressed(*u))
+        });
+        // Disconnect with "Upload" while it runs, and a late report of the
+        // same save: nothing new, so the session still ends.
+        f.edits.upload_now(id);
+        f.edits.detach();
+        f.edits.file_changed(id);
+        wait_until("session to end", || f.observer.removed(id).is_some());
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), data);
+    }
+
+    #[test]
     fn detached_queue_is_held_through_foreign_change_question() {
         let f = fixture(server());
         let id = f.open("/srv/index.php");
@@ -1553,6 +1685,142 @@ mod tests {
         assert_eq!(f.server.file("/srv/index.php").unwrap(), data);
         assert_eq!(f.transfers.added(Direction::Upload).len(), 1);
         assert!(!f.edits.holds_queue(&f.queue));
+    }
+
+    #[test]
+    fn unsent_includes_unreported_save() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        assert!(f.edits.unsent().is_empty());
+        // Saved in the editor, but the frontend has not reported it yet
+        // (its quiet second, or no folder monitor at all).
+        std::fs::write(f.local(id), b"<?php 2").unwrap();
+        assert_eq!(f.edits.unsent().iter().map(|i| i.id).collect::<Vec<_>>(), vec![id]);
+        // The same content as on the server again: nothing to lose.
+        std::fs::write(f.local(id), b"<?php 1").unwrap();
+        assert!(f.edits.unsent().is_empty());
+    }
+
+    #[test]
+    fn detach_keeps_unreported_save() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        std::fs::write(f.local(id), b"<?php 2").unwrap();
+        // A broken connection detaches without asking.
+        f.edits.detach();
+        assert_eq!(f.state(id), Some(EditState::Disconnected));
+        assert_eq!(std::fs::read(f.local(id)).unwrap(), b"<?php 2");
+        f.edits.attach(&f.queue, SITE.into());
+        f.edits.upload_now(id);
+        assert_eq!(f.settle(id), Some(EditState::Open));
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), b"<?php 2");
+    }
+
+    #[test]
+    fn unsent_includes_session_with_open_question() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        f.prompter.hold_upload.store(true, Ordering::SeqCst);
+        f.save(id, b"<?php 2");
+        wait_until("upload question", || f.prompter.upload_calls() == 1);
+        // Back to the server's content while the question is open: only
+        // the open question makes it unsent.
+        std::fs::write(f.local(id), b"<?php 1").unwrap();
+        assert_eq!(f.state(id), Some(EditState::Open));
+        assert_eq!(f.edits.unsent().iter().map(|i| i.id).collect::<Vec<_>>(), vec![id]);
+        f.prompter.answer_upload(UploadAnswer::Skip);
+        f.prompter.hold_upload.store(false, Ordering::SeqCst);
+        f.settle(id);
+    }
+
+    #[test]
+    fn unreadable_save_is_reported() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        std::fs::remove_file(f.local(id)).unwrap();
+        f.edits.file_changed(id);
+        assert!(matches!(f.settle(id), Some(EditState::Failed(e)) if !e.is_empty()));
+        assert_eq!(f.prompter.upload_calls(), 0);
+    }
+
+    /// Open `/srv/index.php`, save `data` and refuse the upload.
+    fn dirty(f: &Fixture, data: &[u8]) -> EditId {
+        let id = f.open("/srv/index.php");
+        f.prompter.answer_upload(UploadAnswer::Skip);
+        f.save(id, data);
+        assert_eq!(f.settle(id), Some(EditState::Dirty));
+        id
+    }
+
+    #[test]
+    fn close_after_upload_ends_once_uploaded() {
+        let f = fixture(server());
+        let id = dirty(&f, b"<?php 2");
+        let dir = f.cache_root.join(id.0.to_string());
+        f.edits.close_after_upload(id);
+        wait_until("session to end", || f.observer.removed(id).is_some());
+        assert_eq!(f.observer.removed(id), Some(None));
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), b"<?php 2");
+        assert!(!dir.exists());
+        assert_eq!(f.prompter.upload_calls(), 1, "no second question");
+    }
+
+    #[test]
+    fn close_after_upload_sends_save_during_upload_first() {
+        let f = fixture(server());
+        let id = dirty(&f, &vec![b'a'; 64 * 1024]);
+        f.server.set_chunk_delay(Duration::from_millis(20));
+        f.edits.close_after_upload(id);
+        wait_until("upload to start", || {
+            f.transfers.added(Direction::Upload).first().is_some_and(|u| f.transfers.progressed(*u))
+        });
+        f.save(id, b"<?php c");
+        assert!(f.observer.removed(id).is_none());
+        wait_until("session to end", || f.observer.removed(id).is_some());
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), b"<?php c");
+        assert_eq!(f.transfers.added(Direction::Upload).len(), 2);
+        assert_eq!(f.prompter.upload_calls(), 1, "no question for the save during it");
+    }
+
+    #[test]
+    fn close_after_failed_upload_keeps_session() {
+        let f = fixture(server());
+        let id = dirty(&f, b"<?php 2");
+        f.server.fail_next_transfer();
+        f.edits.close_after_upload(id);
+        assert!(matches!(f.settle(id), Some(EditState::Failed(_))));
+        assert_eq!(f.edits.unsent().len(), 1);
+
+        // Uploading it later keeps the session: the close was for that try.
+        f.edits.upload_now(id);
+        assert_eq!(f.settle(id), Some(EditState::Open));
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), b"<?php 2");
+        assert_eq!(f.observer.removed(id), None);
+    }
+
+    #[test]
+    fn close_after_refused_overwrite_keeps_session() {
+        let f = fixture(server());
+        let id = dirty(&f, b"<?php 2");
+        f.server.set_file("/srv/index.php", b"<?php foreign", 5_000);
+        f.prompter.answer_overwrite(false);
+        f.edits.close_after_upload(id);
+        assert_eq!(f.settle(id), Some(EditState::Dirty));
+        assert_eq!(f.observer.removed(id), None);
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), b"<?php foreign");
+    }
+
+    #[test]
+    fn edit_reopens_editor_of_failed_session() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        f.server.fail_next_transfer();
+        f.prompter.answer_upload(UploadAnswer::Upload { dont_ask_again: false });
+        f.save(id, b"<?php 2");
+        assert!(matches!(f.settle(id), Some(EditState::Failed(_))));
+        assert_eq!(f.edits.open("/srv/index.php"), Some(id));
+        assert_eq!(f.observer.opened(id).len(), 2);
+        assert_eq!(f.transfers.added(Direction::Download).len(), 1, "no second download");
     }
 
     #[test]

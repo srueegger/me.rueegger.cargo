@@ -138,6 +138,13 @@ impl FfiEditSessions {
         self.sessions.upload_now(EditId(id));
     }
 
+    /// "Close" answered with "Upload": upload like `upload_now`, then end
+    /// the session once everything is on the server (saves during the
+    /// upload included). A failed or refused upload keeps the session.
+    pub fn close_after_upload(&self, id: u64) {
+        self.sessions.close_after_upload(EditId(id));
+    }
+
     /// End a session without asking; its folder is deleted.
     pub fn close(&self, id: u64) {
         self.sessions.close(EditId(id));
@@ -153,7 +160,8 @@ impl FfiEditSessions {
         self.sessions.sessions().into_iter().map(Into::into).collect()
     }
 
-    /// Sessions whose changes are not (or not yet) on the server.
+    /// Sessions whose changes are not (or not yet) on the server, saves not
+    /// reported yet included (reads the local copies).
     pub fn unsent(&self) -> Vec<FfiEditSessionInfo> {
         self.sessions.unsent().into_iter().map(Into::into).collect()
     }
