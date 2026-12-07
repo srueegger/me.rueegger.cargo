@@ -33,4 +33,11 @@ modules:
     sources:
       - type: dir
         path: .
+        # Build output of the host and the VM stays out of the copy.
+        skip:
+          - target
+          - build
+          - macos/build
+          - dist
+          - .superpowers
       - cargo-sources.json
