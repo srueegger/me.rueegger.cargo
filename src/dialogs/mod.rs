@@ -8,6 +8,7 @@
 
 mod chmod_dialog;
 mod delete_dialog;
+mod edit_dialogs;
 mod host_key_dialog;
 mod new_folder_dialog;
 mod overwrite_dialog;
@@ -16,6 +17,7 @@ pub mod site_manager;
 
 pub use chmod_dialog::*;
 pub use delete_dialog::*;
+pub use edit_dialogs::*;
 pub use host_key_dialog::*;
 pub use new_folder_dialog::*;
 pub use overwrite_dialog::*;

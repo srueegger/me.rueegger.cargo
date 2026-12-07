@@ -26,6 +26,7 @@ use gettextrs::gettext;
 
 use crate::config::APP_ID;
 use crate::transfer::item::TransferItem;
+use crate::edit::GtkEditSessions;
 use crate::transfer::queue::GtkTransferQueue;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -69,6 +70,10 @@ mod imp {
         #[template_child]
         pub transfer_list_view: TemplateChild<gtk::ListView>,
         #[template_child]
+        pub edited_files_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub edited_files_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
         pub clear_transfers_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub pause_all_button: TemplateChild<gtk::Button>,
@@ -90,6 +95,7 @@ mod imp {
         pub progress_box: TemplateChild<gtk::Box>,
 
         pub transfer_queue: OnceCell<Rc<GtkTransferQueue>>,
+        pub edit_sessions: OnceCell<Rc<GtkEditSessions>>,
         pub syncing: Cell<bool>,
         pub connected_site_id: RefCell<Option<String>>,
         pub left_context_menu: RefCell<Option<gtk::PopoverMenu>>,
@@ -136,6 +142,9 @@ mod imp {
             self.transfer_queue
                 .set(GtkTransferQueue::new(&obj))
                 .unwrap();
+            self.edit_sessions
+                .set(GtkEditSessions::new(&obj))
+                .unwrap();
             obj.load_window_state();
             obj.setup_hidden_files_toggle();
             obj.setup_sidebar();
@@ -143,6 +152,7 @@ mod imp {
             obj.setup_site_manager_action();
             obj.setup_transfer_buttons();
             obj.setup_transfer_queue_ui();
+            obj.setup_edited_files_ui();
             obj.setup_double_click_transfer();
             obj.setup_sync_navigation();
             obj.setup_refresh_button();
@@ -158,11 +168,14 @@ mod imp {
         fn close_request(&self) -> glib::Propagation {
             let obj = self.obj();
             let queue = self.transfer_queue.get().unwrap();
-            if !self.close_confirmed.get() && queue.is_running() {
+            let edits = self.edit_sessions.get().unwrap();
+            if !self.close_confirmed.get() && (queue.is_running() || !edits.unsent().is_empty()) {
                 obj.confirm_close();
                 return glib::Propagation::Stop;
             }
             obj.save_window_state();
+            // Nothing is uploaded any more; the local copies go.
+            edits.discard_all();
             // Paused, failed and cancelled transfers go, as on a disconnect.
             queue.discard_inactive();
             if self.right_panel.is_remote() {
@@ -331,15 +344,35 @@ impl CargoWindow {
         self.add_action(&shortcuts_action);
     }
 
-    /// Ask before closing while transfers are running; closing cancels
-    /// them. Paused transfers do not count as running.
+    /// Ask before closing while transfers are running (closing cancels
+    /// them; paused ones do not count) or edited files have changes that
+    /// were not uploaded (closing discards them).
     fn confirm_close(&self) {
+        let running = self.imp().transfer_queue.get().unwrap().is_running();
+        let names: Vec<String> = self
+            .imp()
+            .edit_sessions
+            .get()
+            .unwrap()
+            .unsent()
+            .into_iter()
+            .map(|info| info.filename)
+            .collect();
+        let mut body = Vec::new();
+        if running {
+            body.push(gettext("The running transfers will be cancelled."));
+        }
+        if !names.is_empty() {
+            body.push(crate::dialogs::unsent_quit_note(&names));
+        }
+        let heading = if running { gettext("Transfers Still Running") } else { gettext("Changes Not Uploaded") };
         let dialog = adw::AlertDialog::builder()
-            .heading(gettext("Transfers Still Running"))
-            .body(gettext("The running transfers will be cancelled."))
+            .heading(heading)
+            .body(body.join("\n\n"))
             .build();
         dialog.add_response("cancel", &gettext("Cancel"));
-        dialog.add_response("quit", &gettext("Quit"));
+        let quit_label = if names.is_empty() { gettext("Quit") } else { gettext("Discard and Quit") };
+        dialog.add_response("quit", &quit_label);
         dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -352,6 +385,7 @@ impl CargoWindow {
                     // Paused transfers go and keep their partial files.
                     // The application stays until the cancelled transfers
                     // have stopped and cleaned up (its hold), then ends.
+                    // The edited files' copies go in close_request.
                     window.imp().transfer_queue.get().unwrap().quit();
                     window.imp().close_confirmed.set(true);
                     window.close();
@@ -359,6 +393,10 @@ impl CargoWindow {
             ),
         );
         dialog.present(Some(self));
+    }
+
+    pub(crate) fn show_toast(&self, text: &str) {
+        self.imp().toast_overlay.add_toast(adw::Toast::new(text));
     }
 
     fn show_shortcuts(&self) {

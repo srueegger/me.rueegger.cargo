@@ -21,3 +21,5 @@ src/dialogs/chmod_dialog.rs
 src/dialogs/new_folder_dialog.rs
 src/dialogs/overwrite_dialog.rs
 src/dialogs/host_key_dialog.rs
+src/edit/mod.rs
+src/dialogs/edit_dialogs.rs

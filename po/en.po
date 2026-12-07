@@ -587,7 +587,7 @@ msgstr "Show File Operations"
 # ── sidebar context menu ─────────────────────────────────────
 #
 
-#: src/window/sidebar.rs
+#: src/window/sidebar.rs src/window/context_menus.rs
 msgid "Edit"
 msgstr "Edit"
 
@@ -614,3 +614,101 @@ msgstr "Create"
 #: src/window/file_operations.rs
 msgid "Could not create folder: %s"
 msgstr "Could not create folder: %s"
+
+#
+# ── Editing remote files (51.2) ─────────────────────────────
+#
+
+#: data/ui/window.ui
+msgid "Edited Files"
+msgstr "Edited Files"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Opening"
+msgstr "Opening"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Open"
+msgstr "Open"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Uploading"
+msgstr "Uploading"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Paused"
+msgstr "Paused"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Changes not uploaded"
+msgstr "Changes not uploaded"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Disconnected"
+msgstr "Disconnected"
+
+#: src/edit/mod.rs
+msgid "Close"
+msgstr "Close"
+
+#: src/edit/mod.rs src/window/file_operations.rs
+msgid "Could not open “%s”: %s"
+msgstr "Could not open “%s”: %s"
+
+#: src/window/file_operations.rs
+msgid "The local copy could not be created."
+msgstr "The local copy could not be created."
+
+#: src/dialogs/edit_dialogs.rs
+msgid "“%s” was changed"
+msgstr "“%s” was changed"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Upload the change to the server?"
+msgstr "Upload the change to the server?"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Don't ask again for this file"
+msgstr "Don't ask again for this file"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Don't Upload"
+msgstr "Don't Upload"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "“%s” was changed on the server"
+msgstr "“%s” was changed on the server"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Someone changed the file on the server since you opened it. Upload your change anyway and overwrite theirs?"
+msgstr "Someone changed the file on the server since you opened it. Upload your change anyway and overwrite theirs?"
+
+#: src/dialogs/edit_dialogs.rs src/window/mod.rs
+msgid "Changes Not Uploaded"
+msgstr "Changes Not Uploaded"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Changes to these files were not uploaded: %s"
+msgstr "Changes to these files were not uploaded: %s"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Discard"
+msgstr "Discard"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Changes to these files were not uploaded and will be lost: %s"
+msgstr "Changes to these files were not uploaded and will be lost: %s"
+
+#: src/window/mod.rs
+msgid "Discard and Quit"
+msgstr "Discard and Quit"
+
+#: src/window/connection.rs
+msgid "Changes to %s were kept and can be uploaded after reconnecting"
+msgstr "Changes to %s were kept and can be uploaded after reconnecting"

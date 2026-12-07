@@ -25,6 +25,15 @@ impl CargoWindow {
             }
         ));
 
+        let edit_remote_action = gio::SimpleAction::new("edit-remote", None);
+        edit_remote_action.connect_activate(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move |_, _| {
+                window.on_edit_remote();
+            }
+        ));
+
         let rename_local_action = gio::SimpleAction::new("rename-local", None);
         rename_local_action.connect_activate(glib::clone!(
             #[weak(rename_to = window)]
@@ -105,6 +114,7 @@ impl CargoWindow {
         self.add_action(&new_folder_action);
         self.add_action(&upload_action);
         self.add_action(&download_action);
+        self.add_action(&edit_remote_action);
         self.add_action(&rename_local_action);
         self.add_action(&rename_remote_action);
         self.add_action(&delete_local_action);
@@ -151,9 +161,10 @@ impl CargoWindow {
         self.imp().left_panel.column_view().add_controller(left_gesture);
         self.imp().left_context_menu.replace(Some(left_popover));
 
-        // Right panel: Download | Rename + Delete
+        // Right panel: Download, Edit | Rename + Delete
         let right_menu = gio::Menu::new();
         right_menu.append(Some(&gettext("Download")), Some("win.download-selected"));
+        right_menu.append(Some(&gettext("Edit")), Some("win.edit-remote"));
         let right_section = gio::Menu::new();
         right_section.append(Some(&gettext("Rename")), Some("win.rename-remote"));
         right_section.append(Some(&gettext("Delete")), Some("win.delete-remote"));
@@ -187,6 +198,9 @@ impl CargoWindow {
                 window.set_action_enabled("chmod-remote", count == 1);
                 window.set_action_enabled("download-selected", count >= 1);
                 window.set_action_enabled("delete-remote", count >= 1);
+                // Edit: exactly one file, no folder
+                let one_file = matches!(panel.selected_items().as_slice(), [item] if !item.is_dir());
+                window.set_action_enabled("edit-remote", one_file && window.get_connection().is_some());
                 right_popover.set_pointing_to(Some(&gdk::Rectangle::new(
                     x as i32, y as i32, 1, 1,
                 )));

@@ -21,12 +21,13 @@ use std::sync::Arc;
 use cargo_core::connection::ConnectionHandle;
 use cargo_core::transfer::{
     ConflictResolution, ConflictResolver, Direction, QueueSummary, Status, TransferId,
-    TransferInfo, TransferObserver, TransferQueue, TransferRequest, OVERWRITTEN_FILE_REMOVED,
+    TransferInfo, TransferObserver, TransferQueue, TransferRequest, OVERWRITTEN_FILE_REMOVED, REMOTE_CHANGED,
 };
 use gettextrs::gettext;
 use gtk::{gio, glib, prelude::*};
 
 use crate::dialogs;
+use crate::edit::GtkEditSessions;
 use crate::transfer::item::*;
 use crate::window::CargoWindow;
 
@@ -123,6 +124,9 @@ pub fn error_text(error: Option<String>) -> String {
         Some(note) if note == OVERWRITTEN_FILE_REMOVED => {
             gettext("The existing file was overwritten and has been removed.")
         }
+        // An edited file's upload skipped for a change on the server: the
+        // edit session asks about it.
+        Some(note) if note == REMOTE_CHANGED => String::new(),
         other => other.unwrap_or_default(),
     }
 }
@@ -208,15 +212,18 @@ impl GtkTransferQueue {
     }
 
     /// Start a core queue for a new connection. The previous one is
-    /// detached first.
-    pub fn attach(&self, conn: Arc<ConnectionHandle>) {
+    /// detached first. The edit sessions follow the queue's events for
+    /// their own items; the caller attaches them to the returned queue.
+    pub fn attach(&self, conn: Arc<ConnectionHandle>, edits: &GtkEditSessions) -> Arc<TransferQueue> {
         self.detach();
         let tag = self.next_tag.get();
         self.next_tag.set(tag + 1);
         let bridge = Arc::new(ChannelBridge { tag, tx: self.tx.clone() });
-        let core = TransferQueue::new(conn, bridge.clone(), bridge);
+        let observer = edits.queue_observer(bridge.clone());
+        let core = TransferQueue::new(conn, observer, bridge);
         self.cores.borrow_mut().insert(tag, core.clone());
-        *self.current.borrow_mut() = Some((tag, core));
+        *self.current.borrow_mut() = Some((tag, core.clone()));
+        core
     }
 
     /// Stop using the current queue (disconnect or switch). Paused, failed
@@ -371,8 +378,20 @@ impl GtkTransferQueue {
         let has_rows = self.items.borrow().values().any(|(_, t)| *t == tag);
         // Rows of just queued items may still be on their way.
         let running = self.cores.borrow().get(&tag).is_some_and(|core| core.is_running());
-        if !is_current && !has_rows && !running {
+        // Held elsewhere too: edit sessions that may still upload over it.
+        let pinned = self.cores.borrow().get(&tag).is_some_and(|core| Arc::strong_count(core) > 1);
+        if !is_current && !has_rows && !running && !pinned {
             self.cores.borrow_mut().remove(&tag);
+        }
+    }
+
+    /// Forget the queues of closed connections that nothing needs any
+    /// more (after the edit sessions let go of one).
+    pub fn forget_unused(&self) {
+        let tags: Vec<QueueTag> = self.cores.borrow().keys().copied().collect();
+        for tag in tags {
+            self.forget_if_done(tag);
+            self.update_hold(tag);
         }
     }
 
@@ -551,6 +570,7 @@ mod tests {
             error_text(Some(OVERWRITTEN_FILE_REMOVED.into())),
             "The existing file was overwritten and has been removed."
         );
+        assert_eq!(error_text(Some(REMOTE_CHANGED.into())), "");
         assert_eq!(error_text(Some("550 No such file".into())), "550 No such file");
         assert_eq!(error_text(None), "");
     }

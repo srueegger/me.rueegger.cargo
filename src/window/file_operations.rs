@@ -3,6 +3,8 @@ use libadwaita as adw;
 
 use gettextrs::gettext;
 
+use cargo_core::transfer::join_remote;
+
 use super::CargoWindow;
 
 impl CargoWindow {
@@ -41,6 +43,24 @@ impl CargoWindow {
                 }
             }
         });
+    }
+
+    /// "Edit" on a server file: open it in the default app and upload it
+    /// when it is saved.
+    pub(crate) fn on_edit_remote(&self) {
+        let imp = self.imp();
+        let selected = imp.right_panel.selected_items();
+        let [item] = selected.as_slice() else { return };
+        if item.is_dir() || self.get_connection().is_none() {
+            return;
+        }
+        let remote_path = join_remote(&imp.right_panel.remote_path(), &item.name());
+        if !imp.edit_sessions.get().unwrap().edit(&remote_path) {
+            let text = gettext("Could not open “%s”: %s")
+                .replacen("%s", &item.name(), 1)
+                .replacen("%s", &gettext("The local copy could not be created."), 1);
+            imp.toast_overlay.add_toast(adw::Toast::new(&text));
+        }
     }
 
     pub(crate) fn on_rename_remote(&self) {
