@@ -35,6 +35,8 @@ The website shows every screenshot with a light/dark slider:
 - **Pause and Resume** — Pause, resume, cancel and retry transfers; resuming continues where the file stopped
 - **Works While Transferring** — Transfers run over their own connection, so the file lists stay usable
 - **SFTP Server Key Verification** — Trust on first use, with a clear warning when a server's key changes
+- **Edit Remote Files** — Open a server file in your default app; saving uploads it again (Cargo asks first, once per file if you like) and never silently overwrites a file someone else changed on the server. Open files are listed above the transfer queue
+- **New Folder** — Create folders in both lists with Ctrl+Shift+N (Cmd+Shift+N on macOS)
 - **Synchronized Navigation** — Optionally keep both panels in sync when changing directories
 - **GNOME Integration** — Follows GNOME Human Interface Guidelines with native libadwaita look
 

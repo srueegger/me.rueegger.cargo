@@ -1,5 +1,5 @@
 project('cargo-app', 'rust',
-  version: '51.1',
+  version: '51.2',
   meson_version: '>= 1.1.0',
   license: 'GPL-2.0-only',
 )
