@@ -229,14 +229,42 @@ final class EditSessionsModelTests: XCTestCase {
         edits.answer(.upload(dontAskAgain: false), id: edits.questions[0].id)
         let ended = await end.value
         XCTAssertTrue(ended)
-        // Queued before the connection goes, so the queue keeps it (it may
-        // even be done already)
-        XCTAssertNotEqual(session()?.state, .dirty)
+        // Detached at once: the edit sessions hold the queue until the
+        // upload is done
         transfers.detach()
 
         try await eventually { edits.sessions.isEmpty }
         let content = try await serverContent("index.php")
         XCTAssertEqual(content, "<?php echo 2;")
+    }
+
+    func testForeignChangeAfterDisconnectStillAsksAndOverwrites() async throws {
+        var released = 0
+        transfers.onRelease = { _ in released += 1 }
+        let info = try await openIndex()
+        try await makeDirty(info)
+        // Someone else changes the server file (another size, so it shows)
+        try await put("index.php", "<?php echo 'theirs';")
+
+        let end = Task { await edits.confirmEnd() }
+        try await eventually { !edits.questions.isEmpty }
+        edits.answer(.upload(dontAskAgain: false), id: edits.questions[0].id)
+        let ended = await end.value
+        XCTAssertTrue(ended)
+        transfers.detach()
+
+        // The worker skips the upload and the question comes anyway; the
+        // detached queue and its connection stay meanwhile
+        try await eventually { !edits.questions.isEmpty }
+        XCTAssertEqual(edits.questions[0].kind, .overwrite("index.php"))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(released, 0, "the connection is kept while the question is open")
+
+        edits.answer(.overwrite, id: edits.questions[0].id)
+        try await eventually { edits.sessions.isEmpty }
+        let content = try await serverContent("index.php")
+        XCTAssertEqual(content, "<?php echo 2;")
+        try await eventually { released == 1 }
     }
 
     func testDisconnectWithDiscardEndsSessions() async throws {

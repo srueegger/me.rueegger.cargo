@@ -424,8 +424,9 @@ impl EditSessions {
     }
 
     /// Like [`file_changed`](Self::file_changed) without the upload
-    /// question (the foreign-change check still applies). Does nothing for
-    /// a `Disconnected` session.
+    /// question (the foreign-change check still applies). A `Paused`
+    /// upload is resumed in its queue (a save during the pause was noted
+    /// and is checked after it). Does nothing for a `Disconnected` session.
     pub fn upload_now(self: &Arc<Self>, id: EditId) {
         self.save(id, false);
     }
@@ -438,6 +439,20 @@ impl EditSessions {
             self.cancel_item(session);
             self.end(&mut inner, id, None);
         }
+    }
+
+    /// Whether the sessions still need `queue` (and its connection): a
+    /// session's upload waits, runs or is paused in it, a save or a question
+    /// of a session using it is being handled, or a session ends once its
+    /// upload there is done. A frontend keeps a detached queue alive until
+    /// this is false and the queue is idle.
+    pub fn holds_queue(&self, queue: &Arc<TransferQueue>) -> bool {
+        let ptr = Arc::as_ptr(queue);
+        self.inner.lock().unwrap().sessions.values().any(|s| {
+            let in_queue = s.item.as_ref().is_some_and(|item| item.queue.as_ptr() == ptr);
+            let uses = s.queue.as_ptr() == ptr;
+            in_queue || (uses && (s.busy || s.end_after_upload))
+        })
     }
 
     pub fn sessions(&self) -> Vec<EditSessionInfo> {
@@ -518,6 +533,17 @@ impl EditSessions {
         let Some(session) = inner.sessions.get_mut(&id.0) else { return };
         if matches!(session.state, EditState::Opening | EditState::Disconnected) {
             return;
+        }
+        if !ask && session.state == EditState::Paused {
+            // "Upload" for a paused upload: go on with it. Its state is set
+            // here, so a detach right after sees an upload, not a pause.
+            if let Some(item) = session.item.as_ref().filter(|item| item.direction == Direction::Upload) {
+                if item.queue.upgrade().is_some_and(|queue| queue.resume(item.id)) {
+                    session.state = EditState::Uploading;
+                    self.observer.session_changed(session.info());
+                    return;
+                }
+            }
         }
         if session.busy || session.item.is_some() {
             session.followup = true;
@@ -920,6 +946,8 @@ mod tests {
         overwrites: Mutex<VecDeque<bool>>,
         upload_calls: AtomicUsize,
         overwrite_calls: AtomicUsize,
+        /// While set, `ask_overwrite_changed` waits (a dialog left open).
+        hold_overwrite: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
@@ -930,6 +958,9 @@ mod tests {
         }
         async fn ask_overwrite_changed(&self, _filename: &str) -> bool {
             self.overwrite_calls.fetch_add(1, Ordering::SeqCst);
+            while self.hold_overwrite.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
             self.overwrites.lock().unwrap().pop_front().unwrap_or(false)
         }
     }
@@ -1434,6 +1465,58 @@ mod tests {
         wait_until("session to end", || f.observer.removed(id).is_some());
         assert_eq!(f.server.file("/srv/index.php").unwrap(), data);
         assert!(!f.cache_root.join(id.0.to_string()).exists());
+    }
+
+    #[test]
+    fn detached_queue_is_held_through_foreign_change_question() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        assert!(!f.edits.holds_queue(&f.queue), "an open session alone holds nothing");
+        f.prompter.answer_upload(UploadAnswer::Skip);
+        f.save(id, b"<?php 2");
+        assert_eq!(f.settle(id), Some(EditState::Dirty));
+
+        // Disconnect with "Upload": queued, then detached at once.
+        f.server.set_file("/srv/index.php", b"<?php foreign", 5_000);
+        f.prompter.hold_overwrite.store(true, Ordering::SeqCst);
+        f.edits.upload_now(id);
+        f.edits.detach();
+        assert!(f.edits.holds_queue(&f.queue));
+        // The worker skips it and the question stays open: still held.
+        wait_until("foreign change question", || f.prompter.overwrite_calls() == 1);
+        wait_until("skipped", || f.transfers.has(&QueueEvent::Drained));
+        assert!(f.edits.holds_queue(&f.queue));
+
+        f.prompter.answer_overwrite(true);
+        f.prompter.hold_overwrite.store(false, Ordering::SeqCst);
+        wait_until("session to end", || f.observer.removed(id).is_some());
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), b"<?php 2");
+        assert!(!f.edits.holds_queue(&f.queue));
+    }
+
+    #[test]
+    fn upload_now_resumes_paused_upload_before_detach() {
+        let f = fixture(server());
+        let id = f.open("/srv/index.php");
+        f.server.set_chunk_delay(Duration::from_millis(20));
+        f.prompter.answer_upload(UploadAnswer::Upload { dont_ask_again: false });
+        let data = vec![b'r'; 64 * 1024];
+        f.save(id, &data);
+        wait_until("upload to start", || {
+            f.transfers.added(Direction::Upload).first().is_some_and(|u| f.transfers.progressed(*u))
+        });
+        let upload = f.transfers.added(Direction::Upload)[0];
+        assert!(f.queue.pause(upload));
+        wait_until("paused", || f.state(id) == Some(EditState::Paused));
+
+        f.edits.upload_now(id);
+        assert_eq!(f.state(id), Some(EditState::Uploading));
+        f.edits.detach();
+        assert!(f.edits.holds_queue(&f.queue));
+        wait_until("session to end", || f.observer.removed(id).is_some());
+        assert_eq!(f.server.file("/srv/index.php").unwrap(), data);
+        assert_eq!(f.transfers.added(Direction::Upload).len(), 1);
+        assert!(!f.edits.holds_queue(&f.queue));
     }
 
     #[test]

@@ -143,6 +143,12 @@ impl FfiEditSessions {
         self.sessions.close(EditId(id));
     }
 
+    /// Whether the sessions still need `queue`: keep a detached queue (and
+    /// its connection) until this is false and the queue is idle.
+    pub fn holds_queue(&self, queue: Arc<FfiTransferQueue>) -> bool {
+        self.sessions.holds_queue(queue.core())
+    }
+
     pub fn sessions(&self) -> Vec<FfiEditSessionInfo> {
         self.sessions.sessions().into_iter().map(Into::into).collect()
     }

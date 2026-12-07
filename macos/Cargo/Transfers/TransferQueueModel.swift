@@ -239,8 +239,13 @@ final class TransferQueueModel {
     /// A detached queue is done with its connection: once nothing in it
     /// waits or runs (Linux: the last reference to the connection drops).
     @ObservationIgnored var onRelease: ((FfiConnection) -> Void)?
-    /// The edit sessions that use each new connection's queue.
-    @ObservationIgnored var edits: EditSessionsModel?
+    /// The edit sessions that use each new connection's queue. A detached
+    /// queue they still need stays (with its connection) until they let go.
+    @ObservationIgnored var edits: EditSessionsModel? {
+        didSet {
+            edits?.onSessionsChanged = { [weak self] in self?.settleDetached() }
+        }
+    }
 
     private struct Core {
         let queue: FfiTransferQueue
@@ -504,10 +509,19 @@ final class TransferQueueModel {
         removeRows(ids)
     }
 
+    /// An edit session changed: a detached queue it held may be free now.
+    private func settleDetached() {
+        for tag in cores.keys where tag != currentTag {
+            settle(tag)
+        }
+    }
+
     /// After an event of queue `tag`: hold the activity while something in
     /// it waits or runs; release a detached queue's connection once nothing
-    /// does, and forget the queue once its rows are gone, too. (A stale
-    /// drained event of an earlier round finds the queue running.)
+    /// does and the edit sessions no longer need it (an upload of theirs
+    /// can come back after a question, e.g. "Overwrite"), and forget the
+    /// queue once its rows are gone, too. (A stale drained event of an
+    /// earlier round finds the queue running.)
     private func settle(_ tag: Tag) {
         let core = cores[tag]
         let running = core?.queue.isRunning() ?? false
@@ -521,6 +535,9 @@ final class TransferQueueModel {
         }
         isRunning = !activities.isEmpty
         guard let core, tag != currentTag, !running else { return }
+        if edits?.core.holdsQueue(queue: core.queue) == true {
+            return
+        }
         if released.insert(tag).inserted {
             onRelease?(core.connection)
         }

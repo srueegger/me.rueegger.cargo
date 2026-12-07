@@ -77,8 +77,9 @@ final class EditSessionsModel {
     @ObservationIgnored private var siteKey: String?
     /// "Close" answered with "Upload": close once the upload is done.
     @ObservationIgnored private var closeAfterUpload: Set<UInt64> = []
-    /// `confirmEnd` waits for its uploads to be queued.
-    @ObservationIgnored private var queueWaiters: [QueueWaiter] = []
+    /// A session changed or ended (after the core did): the queue model
+    /// checks whether a detached queue is still needed.
+    @ObservationIgnored var onSessionsChanged: (() -> Void)?
 
     init(
         cacheRoot: URL = EditSessionsModel.defaultCacheRoot,
@@ -108,16 +109,20 @@ final class EditSessionsModel {
     }
 
     /// Before disconnecting: if sessions of this connection have unsent
-    /// changes, ask. "Upload" queues them (and returns once they are in
-    /// the queue, which then keeps the connection until they are done),
-    /// "Discard" ends them; `false` for "Cancel": stay connected.
+    /// changes, ask. "Upload" sends them (a paused upload goes on) and the
+    /// disconnect goes ahead at once: the detached queue and its connection
+    /// stay while the sessions hold them (`holdsQueue`), a foreign change
+    /// is still asked about, and the sessions end once uploaded. "Discard"
+    /// ends them; `false` for "Cancel": stay connected.
     func confirmEnd() async -> Bool {
         guard let siteKey else { return true }
         let unsent = core.unsent().filter { $0.siteKey == siteKey && $0.state != .disconnected }
         guard !unsent.isEmpty else { return true }
         switch await ask(.unsent(unsent.map(\.filename))) {
         case .upload:
-            await queueUploads(unsent)
+            for info in unsent where Self.canSend(info.state) {
+                core.uploadNow(id: info.id)
+            }
             return true
         case .discard:
             for info in unsent {
@@ -154,7 +159,7 @@ final class EditSessionsModel {
         switch await ask(.unsent([info.filename])) {
         case .upload:
             closeAfterUpload.insert(id)
-            if Self.canUpload(info.state) {
+            if Self.canSend(info.state) {
                 core.uploadNow(id: id)
             }
         case .discard:
@@ -179,10 +184,6 @@ final class EditSessionsModel {
         closeAfterUpload = []
         core.discardAll()
         sessions = []
-        for waiter in queueWaiters {
-            waiter.reply.resume()
-        }
-        queueWaiters = []
     }
 
     // MARK: Questions
@@ -244,14 +245,14 @@ final class EditSessionsModel {
                 break
             }
         }
-        queued(info.id)
+        onSessionsChanged?()
     }
 
     func sessionRemoved(_ id: UInt64, reason: String?) {
         sessions.removeAll { $0.id == id }
         watchers.removeValue(forKey: id)?.stop()
         closeAfterUpload.remove(id)
-        queued(id)
+        onSessionsChanged?()
         if let reason {
             onError?(reason)
         }
@@ -274,55 +275,6 @@ final class EditSessionsModel {
         opener(url)
     }
 
-    // MARK: Queueing before a disconnect
-
-    /// Upload the sessions that are not in the queue yet, and return once
-    /// the core has dealt with each (queued it, found it unchanged, or
-    /// left it unsent after a question). Their uploads go to the queue of
-    /// this connection before it is detached: a queue with work keeps its
-    /// connection, an idle one is released at once.
-    private func queueUploads(_ infos: [FfiEditSessionInfo]) async {
-        let ids = Set(infos.filter { Self.canUpload($0.state) }.map(\.id))
-        guard !ids.isEmpty else { return }
-        await withCheckedContinuation { reply in
-            queueWaiters.append(QueueWaiter(pending: ids, reply: reply))
-            for id in ids {
-                core.uploadNow(id: id)
-            }
-            watchQueueWaiters()
-        }
-    }
-
-    /// An event of session `id` answers the waiters for it: the core sends
-    /// exactly one when a save round of a `Dirty` or `Failed` session ends.
-    private func queued(_ id: UInt64) {
-        for index in queueWaiters.indices.reversed() {
-            queueWaiters[index].pending.remove(id)
-            if queueWaiters[index].pending.isEmpty {
-                queueWaiters.remove(at: index).reply.resume()
-            }
-        }
-    }
-
-    /// Fallback: a round that ends without an event (the local copy could
-    /// not be read) must not hold the disconnect for ever. Waiting while a
-    /// question is open does not count.
-    private func watchQueueWaiters() {
-        Task { [weak self] in
-            var quiet = Duration.zero
-            while quiet < .seconds(5) {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard let self, !self.queueWaiters.isEmpty else { return }
-                quiet = self.questions.isEmpty ? quiet + .milliseconds(250) : .zero
-            }
-            guard let self else { return }
-            for waiter in self.queueWaiters {
-                waiter.reply.resume()
-            }
-            self.queueWaiters = []
-        }
-    }
-
     // MARK: Row texts
 
     /// Changes that are not (or not yet) on the server, as `unsent()`.
@@ -331,6 +283,12 @@ final class EditSessionsModel {
         case .dirty, .failed, .disconnected, .uploading, .paused: true
         case .opening, .open: false
         }
+    }
+
+    /// "Upload" in a question sends it: unsent changes, or a paused upload
+    /// that goes on.
+    static func canSend(_ state: FfiEditState) -> Bool {
+        canUpload(state) || state == .paused
     }
 
     /// The row offers "Upload": unsent changes of a connected site.
@@ -359,11 +317,6 @@ final class EditSessionsModel {
             String(localized: "edit.state.disconnected", defaultValue: "Disconnected")
         }
     }
-}
-
-private struct QueueWaiter {
-    var pending: Set<UInt64>
-    let reply: CheckedContinuation<Void, Never>
 }
 
 /// Observer and prompter for the core. It calls in on any thread, partly

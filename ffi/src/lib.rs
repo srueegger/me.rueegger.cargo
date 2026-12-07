@@ -470,6 +470,7 @@ mod tests {
         assert_eq!(std::fs::read(&local).unwrap(), b"<?php 1");
         assert_eq!(*editor.opened.lock().unwrap(), vec![(id, local.clone())]);
         assert!(edits.unsent().is_empty());
+        assert!(!edits.holds_queue(queue.clone()), "an open session holds no queue");
 
         std::fs::write(&local, b"<?php 2").unwrap();
         edits.file_changed(id);
