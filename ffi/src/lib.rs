@@ -16,16 +16,19 @@
 //! - [`connection`]: [`FfiConnection`], remote file operations and expansion
 //! - [`sites`]: [`FfiSite`] and `sites.json`
 //! - [`queue`]: [`FfiTransferQueue`] with its observer and resolver traits
+//! - [`edit`]: [`FfiEditSessions`] for editing remote files
 //! - [`local`]: local listings and helpers
 
 use cargo_core::protocol::{ProtocolError, RemoteEntry};
 
 mod connection;
+mod edit;
 mod local;
 mod queue;
 mod sites;
 
 pub use connection::*;
+pub use edit::*;
 pub use local::*;
 pub use queue::*;
 pub use sites::*;
@@ -191,13 +194,14 @@ mod tests {
         let connection = FfiConnection::from_handle(handle);
         let (tx, drained) = mpsc::channel();
         let observer = Arc::new(Recorder { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
-        let queue = FfiTransferQueue::new(connection, observer.clone(), Arc::new(NoConflicts));
+        let queue = FfiTransferQueue::new(connection, observer.clone(), Arc::new(NoConflicts), None);
 
         let ids = queue.enqueue(vec![FfiTransferRequest {
             filename: "a.txt".into(),
             local_path: file.display().to_string(),
             remote_path: "/srv/a.txt".into(),
             direction: FfiDirection::Upload,
+            overwrite: None,
         }]);
         let summary = drained.recv_timeout(Duration::from_secs(10)).expect("queue drained");
 
@@ -259,6 +263,7 @@ mod tests {
             local_path: path.display().to_string(),
             remote_path: format!("/srv/{name}"),
             direction: FfiDirection::Upload,
+            overwrite: None,
         }
     }
 
@@ -273,7 +278,7 @@ mod tests {
         let observer = Arc::new(Recorder { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
         let (release, gate) = mpsc::channel();
         let resolver = Arc::new(GatedResolver { release: Mutex::new(gate), asked: Mutex::new(Vec::new()) });
-        let queue = FfiTransferQueue::new(memory_connection(&server), observer.clone(), resolver.clone());
+        let queue = FfiTransferQueue::new(memory_connection(&server), observer.clone(), resolver.clone(), None);
 
         let ids = queue.enqueue(vec![upload(&local, "a.txt", b"hello"), upload(&local, "b.txt", b"world")]);
         let (a, b) = (ids[0], ids[1]);
@@ -397,5 +402,85 @@ mod tests {
         use cargo_core::protocol::ProtocolError;
         assert!(matches!(FfiError::from(ProtocolError::HostKeyRejected), FfiError::HostKeyRejected(_)));
         assert!(matches!(FfiError::from(ProtocolError::HostKeyRevoked), FfiError::HostKeyRevoked(_)));
+    }
+
+    #[test]
+    fn overwrite_passes_through_the_request_both_ways() {
+        for overwrite in [None, Some(FfiOverwrite::Always), Some(FfiOverwrite::IfUnchanged { size: 7, modified: Some(9) })] {
+            let request = FfiTransferRequest {
+                filename: "a".into(),
+                local_path: "/tmp/a".into(),
+                remote_path: "/a".into(),
+                direction: FfiDirection::Upload,
+                overwrite,
+            };
+            let core = cargo_core::transfer::TransferRequest::from(request.clone());
+            assert_eq!(core.overwrite.is_some(), overwrite.is_some());
+            assert_eq!(FfiTransferRequest::from(core), request);
+        }
+    }
+
+    #[test]
+    fn remote_changed_note_is_the_core_token() {
+        assert_eq!(remote_changed_note(), cargo_core::transfer::REMOTE_CHANGED);
+    }
+
+    struct EditRecorder {
+        opened: Mutex<Vec<(u64, String)>>,
+    }
+
+    impl FfiEditObserver for EditRecorder {
+        fn session_changed(&self, _info: FfiEditSessionInfo) {}
+        fn session_removed(&self, _id: u64, _reason: Option<String>) {}
+        fn open_file(&self, id: u64, local_path: String) {
+            self.opened.lock().unwrap().push((id, local_path));
+        }
+    }
+
+    struct Yes {
+        asked: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl FfiEditPrompter for Yes {
+        async fn ask_upload(&self, filename: String) -> FfiUploadAnswer {
+            self.asked.lock().unwrap().push(filename);
+            FfiUploadAnswer::Upload { dont_ask_again: false }
+        }
+        async fn ask_overwrite_changed(&self, _filename: String) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn ffi_edit_session_round_trip() {
+        let server = MemoryProtocol::new().with_dir("/srv").with_file("/srv/index.php", b"<?php 1", 100);
+        let cache = std::env::temp_dir().join(format!("cargo-ffi-edit-{}", uuid::Uuid::new_v4()));
+        let editor = Arc::new(EditRecorder { opened: Mutex::new(Vec::new()) });
+        let prompter = Arc::new(Yes { asked: Mutex::new(Vec::new()) });
+        let edits = FfiEditSessions::new(cache.display().to_string(), editor.clone(), prompter.clone());
+        let (tx, _drained) = mpsc::channel();
+        let observer = Arc::new(Recorder { events: Mutex::new(Vec::new()), drained: Mutex::new(tx) });
+        let queue = FfiTransferQueue::new(memory_connection(&server), observer, Arc::new(NoConflicts), Some(edits.clone()));
+        edits.attach(queue.clone(), "t@mem".into());
+
+        let id = edits.open("/srv/index.php".into()).expect("attached");
+        wait_for(|| edits.sessions().iter().any(|s| s.id == id && s.state == FfiEditState::Open));
+        let local = edits.sessions()[0].local_path.clone();
+        assert_eq!(std::fs::read(&local).unwrap(), b"<?php 1");
+        assert_eq!(*editor.opened.lock().unwrap(), vec![(id, local.clone())]);
+        assert!(edits.unsent().is_empty());
+
+        std::fs::write(&local, b"<?php 2").unwrap();
+        edits.file_changed(id);
+        wait_for(|| server.file("/srv/index.php").as_deref() == Some(&b"<?php 2"[..]));
+        wait_for(|| edits.sessions().iter().any(|s| s.id == id && s.state == FfiEditState::Open));
+        assert_eq!(*prompter.asked.lock().unwrap(), vec!["index.php".to_string()]);
+
+        edits.close(id);
+        assert!(edits.sessions().is_empty());
+        edits.detach();
+        edits.discard_all();
+        assert!(!cache.exists());
     }
 }

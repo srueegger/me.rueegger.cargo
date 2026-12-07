@@ -14,4 +14,14 @@ final class BindingsTests: XCTestCase {
         XCTAssertEqual(formatSize(bytes: 1536), "1.5 KB")
         XCTAssertEqual(joinRemote(dir: "/a/", name: "b"), "/a/b")
     }
+
+    func testEditSessionsTypesExist() {
+        let overwrite = FfiOverwrite.ifUnchanged(size: 7, modified: nil)
+        let request = FfiTransferRequest(
+            filename: "a", localPath: "/tmp/a", remotePath: "/a", direction: .download, overwrite: overwrite)
+        XCTAssertEqual(request.overwrite, overwrite)
+        XCTAssertEqual(FfiEditState.failed(error: "x"), FfiEditState.failed(error: "x"))
+        XCTAssertNotEqual(FfiUploadAnswer.upload(dontAskAgain: true), FfiUploadAnswer.skip)
+        XCTAssertFalse(remoteChangedNote().isEmpty)
+    }
 }

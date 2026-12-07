@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use cargo_core::transfer::{
     ConflictAction, ConflictResolution, ConflictResolver, Direction, QueueSummary, Selection,
-    Status, TransferId, TransferInfo, TransferObserver, TransferQueue, TransferRequest,
+    Overwrite, Status, TransferId, TransferInfo, TransferObserver, TransferQueue, TransferRequest,
 };
 
-use crate::FfiConnection;
+use crate::{FfiConnection, FfiEditSessions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiDirection {
@@ -53,6 +53,16 @@ pub struct FfiSelection {
     pub is_dir: bool,
 }
 
+/// Replace the destination without asking, mirroring [`Overwrite`].
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum FfiOverwrite {
+    /// Replace the destination, or create it.
+    Always,
+    /// Replace it only while it still has this size and modification time;
+    /// otherwise the item is skipped with [`remote_changed_note`].
+    IfUnchanged { size: u64, modified: Option<i64> },
+}
+
 /// One file to transfer.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiTransferRequest {
@@ -60,6 +70,9 @@ pub struct FfiTransferRequest {
     pub local_path: String,
     pub remote_path: String,
     pub direction: FfiDirection,
+    /// `None`: ask the conflict resolver when the destination exists.
+    #[uniffi(default = None)]
+    pub overwrite: Option<FfiOverwrite>,
 }
 
 /// The last completed transfer of a round.
@@ -118,17 +131,31 @@ pub struct FfiTransferQueue {
     queue: Arc<TransferQueue>,
 }
 
+impl FfiTransferQueue {
+    pub(crate) fn core(&self) -> &Arc<TransferQueue> {
+        &self.queue
+    }
+}
+
 #[uniffi::export]
 impl FfiTransferQueue {
-    #[uniffi::constructor]
+    /// With `edits`, the queue also reports to those edit sessions (call
+    /// [`FfiEditSessions::attach`] with the queue afterwards).
+    #[uniffi::constructor(default(edits = None))]
     pub fn new(
         connection: Arc<FfiConnection>,
         observer: Arc<dyn FfiTransferObserver>,
         resolver: Arc<dyn FfiConflictResolver>,
+        edits: Option<Arc<FfiEditSessions>>,
     ) -> Arc<Self> {
+        let observer: Arc<dyn TransferObserver> = Arc::new(ObserverBridge(observer));
+        let observer = match edits {
+            Some(edits) => edits.core().queue_observer(observer),
+            None => observer,
+        };
         let queue = TransferQueue::new(
             connection.handle().clone(),
-            Arc::new(ObserverBridge(observer)),
+            observer,
             Arc::new(ResolverBridge(resolver)),
         );
         Arc::new(Self { queue })
@@ -308,6 +335,25 @@ impl From<TransferRequest> for FfiTransferRequest {
             local_path: r.local_path.display().to_string(),
             remote_path: r.remote_path,
             direction: r.direction.into(),
+            overwrite: r.overwrite.map(Into::into),
+        }
+    }
+}
+
+impl From<Overwrite> for FfiOverwrite {
+    fn from(o: Overwrite) -> Self {
+        match o {
+            Overwrite::Always => Self::Always,
+            Overwrite::IfUnchanged { size, modified } => Self::IfUnchanged { size, modified },
+        }
+    }
+}
+
+impl From<FfiOverwrite> for Overwrite {
+    fn from(o: FfiOverwrite) -> Self {
+        match o {
+            FfiOverwrite::Always => Self::Always,
+            FfiOverwrite::IfUnchanged { size, modified } => Self::IfUnchanged { size, modified },
         }
     }
 }
@@ -319,7 +365,7 @@ impl From<FfiTransferRequest> for TransferRequest {
             local_path: PathBuf::from(r.local_path),
             remote_path: r.remote_path,
             direction: r.direction.into(),
-            overwrite: None,
+            overwrite: r.overwrite.map(Into::into),
         }
     }
 }
