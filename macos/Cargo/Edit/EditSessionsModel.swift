@@ -16,7 +16,9 @@ enum EditQuestionKind: Equatable {
     /// The server file changed since it was opened: overwrite it?
     case overwrite(String)
     /// Closing or disconnecting leaves these files' changes unsent.
-    case unsent([String])
+    /// Without `canUpload` (a disconnected session) only "Discard" and
+    /// "Cancel" are offered.
+    case unsent([String], canUpload: Bool)
 }
 
 /// The answer to an `EditQuestion`. `cancel` is also the answer of a
@@ -75,8 +77,6 @@ final class EditSessionsModel {
     @ObservationIgnored private var watchers: [UInt64: FolderWatcher] = [:]
     /// The site of the attached queue (its connection's host label).
     @ObservationIgnored private var siteKey: String?
-    /// "Close" answered with "Upload": close once the upload is done.
-    @ObservationIgnored private var closeAfterUpload: Set<UInt64> = []
     /// A session changed or ended (after the core did): the queue model
     /// checks whether a detached queue is still needed.
     @ObservationIgnored var onSessionsChanged: (() -> Void)?
@@ -109,8 +109,8 @@ final class EditSessionsModel {
     }
 
     /// Before disconnecting: if sessions of this connection have unsent
-    /// changes, ask. "Upload" sends them (a paused upload goes on) and the
-    /// disconnect goes ahead at once: the detached queue and its connection
+    /// changes (saves not reported yet included), ask. "Upload" sends them
+    /// (a paused upload goes on) and the disconnect goes ahead at once: the detached queue and its connection
     /// stay while the sessions hold them (`holdsQueue`), a foreign change
     /// is still asked about, and the sessions end once uploaded. "Discard"
     /// ends them; `false` for "Cancel": stay connected.
@@ -118,9 +118,11 @@ final class EditSessionsModel {
         guard let siteKey else { return true }
         let unsent = core.unsent().filter { $0.siteKey == siteKey && $0.state != .disconnected }
         guard !unsent.isEmpty else { return true }
-        switch await ask(.unsent(unsent.map(\.filename))) {
+        switch await ask(.unsent(unsent.map(\.filename), canUpload: true)) {
         case .upload:
-            for info in unsent where Self.canSend(info.state) {
+            // The core skips nothing: a running upload goes on (and a save
+            // during it follows), a paused one resumes, the rest is queued
+            for info in unsent {
                 core.uploadNow(id: info.id)
             }
             return true
@@ -148,22 +150,22 @@ final class EditSessionsModel {
         core.uploadNow(id: id)
     }
 
-    /// The row's "Close". With unsent changes or a running upload it asks
-    /// first: "Upload" closes once the upload is done, "Discard" at once.
+    /// The row's "Close". With unsent changes, a running upload or a save
+    /// not reported yet it asks first: "Upload" uploads and then ends the
+    /// session in the core (a failed or refused upload keeps it), "Discard"
+    /// ends it at once. A disconnected session offers no "Upload".
     func close(_ id: UInt64) async {
-        guard let info = sessions.first(where: { $0.id == id }) else { return }
-        guard Self.isUnsent(info.state) else {
+        guard let info = core.unsent().first(where: { $0.id == id }) else {
             core.close(id: id)
             return
         }
-        switch await ask(.unsent([info.filename])) {
+        let canUpload = info.state != .disconnected
+        switch await ask(.unsent([info.filename], canUpload: canUpload)) {
         case .upload:
-            closeAfterUpload.insert(id)
-            if Self.canSend(info.state) {
-                core.uploadNow(id: id)
+            if canUpload {
+                core.closeAfterUpload(id: id)
             }
         case .discard:
-            closeAfterUpload.remove(id)
             core.close(id: id)
         case .overwrite, .cancel:
             break
@@ -181,7 +183,6 @@ final class EditSessionsModel {
             watcher.stop()
         }
         watchers = [:]
-        closeAfterUpload = []
         core.discardAll()
         sessions = []
     }
@@ -233,25 +234,12 @@ final class EditSessionsModel {
             sessions.append(info)
             sessions.sort { $0.id < $1.id }
         }
-        if closeAfterUpload.contains(info.id) {
-            switch info.state {
-            case .open:
-                closeAfterUpload.remove(info.id)
-                core.close(id: info.id)
-            case .dirty, .failed, .disconnected:
-                // Not uploaded: the changes stay, and so does the session
-                closeAfterUpload.remove(info.id)
-            case .opening, .uploading, .paused:
-                break
-            }
-        }
         onSessionsChanged?()
     }
 
     func sessionRemoved(_ id: UInt64, reason: String?) {
         sessions.removeAll { $0.id == id }
         watchers.removeValue(forKey: id)?.stop()
-        closeAfterUpload.remove(id)
         onSessionsChanged?()
         if let reason {
             onError?(reason)
@@ -259,37 +247,36 @@ final class EditSessionsModel {
     }
 
     /// The download is done (or the file was asked for again): show it in
-    /// the editor and watch its folder.
+    /// the editor and watch its folder. A folder that cannot be watched is
+    /// reported: saves would go unnoticed, "Close" still offers to upload
+    /// them (the core compares the copy then). The next "Edit" tries again.
     func openFile(_ id: UInt64, localPath: String) {
         let url = URL(fileURLWithPath: localPath)
         if watchers[id] == nil {
             let core = core
-            watchers[id] = FolderWatcher(
+            let watcher = FolderWatcher(
                 directory: url.deletingLastPathComponent(),
                 fileName: url.lastPathComponent,
                 delay: watchDelay
             ) {
                 core.fileChanged(id: id)
             }
+            if let failure = watcher.failure {
+                watcher.stop()
+                onError?(Self.notWatched(url.lastPathComponent, reason: failure))
+            } else {
+                watchers[id] = watcher
+            }
         }
         opener(url)
     }
 
+    /// The message for a copy whose saves cannot be noticed.
+    static func notWatched(_ filename: String, reason: String) -> String {
+        String(localized: "Cargo cannot notice saves of “\(filename)” (\(reason)). Close it under Edited Files to upload your changes.")
+    }
+
     // MARK: Row texts
-
-    /// Changes that are not (or not yet) on the server, as `unsent()`.
-    static func isUnsent(_ state: FfiEditState) -> Bool {
-        switch state {
-        case .dirty, .failed, .disconnected, .uploading, .paused: true
-        case .opening, .open: false
-        }
-    }
-
-    /// "Upload" in a question sends it: unsent changes, or a paused upload
-    /// that goes on.
-    static func canSend(_ state: FfiEditState) -> Bool {
-        canUpload(state) || state == .paused
-    }
 
     /// The row offers "Upload": unsent changes of a connected site.
     static func canUpload(_ state: FfiEditState) -> Bool {

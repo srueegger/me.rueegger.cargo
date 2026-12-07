@@ -128,10 +128,10 @@ struct EditQuestionSheet: View {
                 .font(.headline)
             Text("Someone changed the file on the server since you opened it. Upload your change anyway and overwrite theirs?")
                 .fixedSize(horizontal: false, vertical: true)
-        case .unsent(let names):
+        case .unsent(let names, _):
             Text("Changes Not Uploaded")
                 .font(.headline)
-            Text(verbatim: names.joined(separator: "\n"))
+            Text("Changes to these files were not uploaded: \(names.joined(separator: ", "))")
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -155,12 +155,14 @@ struct EditQuestionSheet: View {
                         .opacity(0)
                         .accessibilityHidden(true)
                 }
-        case .unsent:
+        case .unsent(_, let canUpload):
             Button("Cancel", role: .cancel) { onAnswer(.cancel) }
                 .keyboardShortcut(.cancelAction)
             Button("Discard", role: .destructive) { onAnswer(.discard) }
-            Button("Upload") { onAnswer(.upload(dontAskAgain: false)) }
-                .keyboardShortcut(.defaultAction)
+            if canUpload {
+                Button("Upload") { onAnswer(.upload(dontAskAgain: false)) }
+                    .keyboardShortcut(.defaultAction)
+            }
         }
     }
 }

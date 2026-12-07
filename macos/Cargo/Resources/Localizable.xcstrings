@@ -1791,6 +1791,26 @@
         }
       }
     },
+    "Changes to these files were not uploaded: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Änderungen an diesen Dateien wurden nicht hochgeladen: %@"
+          }
+        }
+      }
+    },
+    "Cargo cannot notice saves of “%@” (%@). Close it under Edited Files to upload your changes.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargo kann Speichervorgänge von „%@“ nicht erkennen (%@). Schliessen Sie die Datei unter „Bearbeitete Dateien“, um Ihre Änderungen hochzuladen."
+          }
+        }
+      }
+    },
     "Changes to these files were not uploaded and will be lost: %@": {
       "localizations": {
         "de": {

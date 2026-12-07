@@ -27,6 +27,9 @@ final class FolderWatcher {
     /// The pending report; replaced by every event.
     private var pending: Task<Void, Never>?
     private var stopped = false
+    /// Why the folder cannot be watched (then no save is ever reported);
+    /// `nil` while it is watched.
+    private(set) var failure: String?
 
     init(
         directory: URL,
@@ -39,6 +42,9 @@ final class FolderWatcher {
         self.delay = delay
         self.onChange = onChange
         sources.folder = makeSource(for: directory, mask: .write)
+        if sources.folder == nil {
+            failure = String(cString: strerror(errno))
+        }
         watchFile()
     }
 

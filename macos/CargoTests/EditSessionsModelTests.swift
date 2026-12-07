@@ -162,7 +162,7 @@ final class EditSessionsModelTests: XCTestCase {
         // Cancel keeps the session
         let first = Task { await edits.close(info.id) }
         try await eventually { !edits.questions.isEmpty }
-        XCTAssertEqual(edits.questions[0].kind, .unsent(["index.php"]))
+        XCTAssertEqual(edits.questions[0].kind, .unsent(["index.php"], canUpload: true))
         edits.answer(.cancel, id: edits.questions[0].id)
         await first.value
         XCTAssertEqual(edits.sessions.map(\.id), [info.id])
@@ -193,6 +193,47 @@ final class EditSessionsModelTests: XCTestCase {
         XCTAssertEqual(content, "<?php echo 2;")
     }
 
+    func testCloseAsksAboutASaveNotReportedYet() async throws {
+        let info = try await openIndex()
+        // Saved in the editor; the watcher's quiet second has not passed
+        try Data("<?php echo 2;".utf8).write(to: URL(fileURLWithPath: info.localPath), options: .atomic)
+        XCTAssertEqual(edits.unsent.map(\.filename), ["index.php"])
+
+        let close = Task { await edits.close(info.id) }
+        try await eventually { !edits.questions.isEmpty }
+        XCTAssertEqual(edits.questions[0].kind, .unsent(["index.php"], canUpload: true))
+        edits.answer(.upload(dontAskAgain: false), id: edits.questions[0].id)
+        await close.value
+
+        try await eventually { edits.sessions.isEmpty }
+        let content = try await serverContent("index.php")
+        XCTAssertEqual(content, "<?php echo 2;")
+    }
+
+    func testCloseOfDisconnectedSessionOffersNoUpload() async throws {
+        let info = try await openIndex()
+        try await makeDirty(info)
+        transfers.detach()
+        try await eventually { session()?.state == .disconnected }
+
+        let close = Task { await edits.close(info.id) }
+        try await eventually { !edits.questions.isEmpty }
+        XCTAssertEqual(edits.questions[0].kind, .unsent(["index.php"], canUpload: false))
+        edits.answer(.cancel, id: edits.questions[0].id)
+        await close.value
+        XCTAssertEqual(session()?.state, .disconnected)
+    }
+
+    func testUnwatchableFolderIsReported() async throws {
+        var errors: [String] = []
+        edits.onError = { errors.append($0) }
+        // A session folder that is gone before the watcher starts
+        edits.openFile(99, localPath: directory.appendingPathComponent("gone/index.php").path)
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue(errors[0].contains("index.php"), errors[0])
+        XCTAssertEqual(opened.count, 1, "the editor still opens")
+    }
+
     func testCloseWithoutChangesDoesNotAsk() async throws {
         _ = try await openIndex()
         await edits.close(try XCTUnwrap(session()).id)
@@ -213,7 +254,7 @@ final class EditSessionsModelTests: XCTestCase {
 
         let end = Task { await edits.confirmEnd() }
         try await eventually { !edits.questions.isEmpty }
-        XCTAssertEqual(edits.questions[0].kind, .unsent(["index.php"]))
+        XCTAssertEqual(edits.questions[0].kind, .unsent(["index.php"], canUpload: true))
         edits.answer(.cancel, id: edits.questions[0].id)
         let ended = await end.value
         XCTAssertFalse(ended)
@@ -325,6 +366,9 @@ final class EditSessionsModelTests: XCTestCase {
             "“%@” was changed": "„%@“ wurde geändert",
             "edit.state.paused": "Pausiert",
             "edit.state.disconnected": "Verbindung getrennt",
+            "Changes to these files were not uploaded: %@": "Änderungen an diesen Dateien wurden nicht hochgeladen: %@",
+            "Cargo cannot notice saves of “%@” (%@). Close it under Edited Files to upload your changes.":
+                "Cargo kann Speichervorgänge von „%@“ nicht erkennen (%@). Schliessen Sie die Datei unter „Bearbeitete Dateien“, um Ihre Änderungen hochzuladen.",
         ]
         for (key, value) in expected {
             XCTAssertEqual(bundle.localizedString(forKey: key, value: nil, table: nil), value, key)

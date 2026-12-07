@@ -86,6 +86,15 @@ final class FolderWatcherTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(reportedAfter ?? 0, 0.6 + 1.0 - 0.1)
     }
 
+    func testMissingFolderIsAFailure() {
+        let gone = FolderWatcher(directory: directory.appendingPathComponent("gone"), fileName: "index.php") {}
+        defer { gone.stop() }
+        XCTAssertNotNil(gone.failure)
+        let watched = FolderWatcher(directory: directory, fileName: "index.php") {}
+        defer { watched.stop() }
+        XCTAssertNil(watched.failure)
+    }
+
     func testStoppedWatcherIsSilent() async throws {
         var changes = 0
         let watcher = FolderWatcher(directory: directory, fileName: "index.php") { changes += 1 }
