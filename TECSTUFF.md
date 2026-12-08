@@ -403,7 +403,7 @@ The project has a product landing page served via GitHub Pages from the `docs/` 
 - **Platforms:** a Linux/macOS switch (detected from the browser, choice kept in `localStorage`) swaps screenshots, feature cards and install steps; elements carry `data-platform`
 - **Screenshots on the page:** each is a light/dark slider (`.compare`, a range input over two stacked images)
 
-Linux screenshots: `scripts/vm-screenshots.sh` (debug build and test servers in the VM). macOS screenshots: `scripts/mac-screenshots.sh prepare|launch|shot|clean`; the clicks in between are manual.
+Linux screenshots: `scripts/vm-screenshots.sh` (debug build and test servers in the VM). It takes the overview, conflict, Site Manager and edit views; `vm-shoot.sh edit` inside the VM retakes only the edit view (`linux-edit-*`). The VM opens "Edit" in a terminal vim, which the script closes; the saves are simulated by appending to the local copies in the cache. macOS screenshots: `scripts/mac-screenshots.sh prepare|launch|shot|clean`; the clicks in between are manual. The edit view (`macos-edit-*`) uses `robots.txt` and `todo.txt` from the demo data, opened in TextEdit. `shot` needs Screen Recording permission for the calling process; without it, capture the window region with another tool and scale it to the size of the other macOS screenshots (1394×868).
 
 ## i18n / Translations
 

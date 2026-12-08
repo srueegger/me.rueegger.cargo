@@ -17,6 +17,13 @@ the ones that matter before running anything.
   home (`~/build`, `~/build-release`, `~/flatpak`); `sed -i` fails on the mount.
 - The VM has no graphical session: UI checks run under
   `dbus-run-session -- xvfb-run -a`.
+- The VM disk is tight (29 GB): check `df -h /` before a Flatpak build.
+  `~/build/target` grows with every build (15 GB after a release cycle);
+  it is only a cache and can be deleted (`rm -rf ~/build/target`). A full
+  disk shows up as a linker error ("No space left on device").
+- The VM clock drifts behind the Mac (NTP does not sync). Meson then
+  rejects files edited on the host ("Clock skew detected"); fix with
+  `multipass exec cargo-dev -- sudo date -u -s "@$(date +%s)"`.
 - Flatpaks built in the VM are aarch64 test builds only. Published builds
   (x86_64 + aarch64) come from `.github/workflows/flatpak.yml`.
 
@@ -49,6 +56,11 @@ the ones that matter before running anything.
 - **No blanket `cargo update`**: it pulls newer RustCrypto release candidates
   under russh (e.g. `rsa 0.10.0-rc.*`) that do not compile. Use
   `cargo update -p <crate>`.
+- Before a release, check `Cargo.lock` against the advisory database (no
+  `cargo-audit` on the host: a batch query of all registry packages to
+  `https://api.osv.dev/v1/querybatch` works) and update the affected crates
+  one by one. `chrono` (via russh-util) and `basic-toml` (via UniFFI) are
+  flagged as unmaintained; that needs no action on our side.
 - `cargo test` outside Meson needs `APP_ID`, `GETTEXT_PACKAGE`, `LOCALEDIR`
   and `PKGDATADIR` set (`src/config.rs` uses `env!()`); `scripts/vm-test.sh`
   and CI do that

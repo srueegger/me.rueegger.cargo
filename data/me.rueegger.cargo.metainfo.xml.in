@@ -39,6 +39,10 @@
       <caption>Choosing what happens when a file already exists</caption>
       <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-conflict-light.png</image>
     </screenshot>
+    <screenshot>
+      <caption>Editing server files: Cargo asks before it uploads a saved change</caption>
+      <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-edit-light.png</image>
+    </screenshot>
   </screenshots>
 
   <url type="homepage">https://github.com/srueegger/me.rueegger.cargo</url>

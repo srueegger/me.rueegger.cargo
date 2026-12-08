@@ -2,6 +2,7 @@
 # Takes the Linux screenshots inside the VM: demo data on the test server,
 # the debug build under Xvfb, xdotool for the clicks, ImageMagick for the
 # captures. Called by scripts/vm-screenshots.sh; writes PNGs to $OUT.
+# `vm-shoot.sh edit` takes only the "Edit Files" screenshots.
 # `vm-shoot.sh demo` and `vm-shoot.sh clean` only prepare or remove the
 # server's demo data (used by scripts/mac-screenshots.sh).
 set -euo pipefail
@@ -32,6 +33,7 @@ demo_data() {
     sudo cp /tmp/website/images/hero.jpg /home/cargotest/website/images/
     sudo sh -c 'head -c 52428800 /dev/urandom > /home/cargotest/website/backups/site-2026-11.tar.gz'
     sudo sh -c 'printf "User-agent: *\n" > /home/cargotest/website/robots.txt'
+    sudo sh -c 'printf "Team page: new photos\nUpdate footer links\n" > /home/cargotest/website/todo.txt'
     sudo chown -R cargotest:cargotest /home/cargotest/website
 
     # Neutral host names for the Site Manager
@@ -39,7 +41,13 @@ demo_data() {
         echo '127.0.0.1 files.example.com backup.example.com' | sudo tee -a /etc/hosts >/dev/null
 }
 
+stop_editors() {   # the default text editor the VM opens on "Edit"
+    pkill -f "x-terminal-emulator -e vim $S/cache" 2>/dev/null || true
+    pkill -f "vim $S/cache" 2>/dev/null || true
+}
+
 cleanup() {
+    stop_editors
     pkill -x cargo-app 2>/dev/null || true
     pkill -x Xvfb 2>/dev/null || true
     rm -rf /tmp/website "$S"
@@ -52,7 +60,7 @@ start_app() {   # $1 = light|dark
     pkill -x Xvfb 2>/dev/null || true
     sleep 1
     rm -rf "$S"
-    mkdir -p "$S/schemas" "$S/data/cargo" "$S/config/gtk-4.0"
+    mkdir -p "$S/schemas" "$S/data/cargo" "$S/config/gtk-4.0" "$S/cache"
     glib-compile-schemas --targetdir="$S/schemas" "$REPO/data"
 
     # Ubuntu's libadwaita uses an orange accent; show GNOME's default blue
@@ -74,6 +82,7 @@ JSON
     local scheme=default
     [ "$1" = dark ] && scheme=prefer-dark
     GSETTINGS_SCHEMA_DIR="$S/schemas" XDG_DATA_HOME="$S/data" XDG_CONFIG_HOME="$S/config" \
+        XDG_CACHE_HOME="$S/cache" \
         GSETTINGS_BACKEND=memory LANG=en_US.UTF-8 LANGUAGE=en ADW_DEBUG_COLOR_SCHEME=$scheme \
         setsid dbus-run-session -- "$APP" >"$S/app.log" 2>&1 </dev/null &
     sleep 4
@@ -121,14 +130,47 @@ shoot() {   # $1 = light|dark
     x key Escape; sleep 1
 }
 
+shoot_edit() {   # $1 = light|dark
+    local mode=$1
+    start_app "$mode"
+    x mousemove 107 77 click 1; sleep 2
+    x key Return; sleep 3
+    x mousemove 803 564 click 1; sleep 4
+
+    # Edit todo.txt and robots.txt (right-click, "Edit"), then close the
+    # editors the VM opened; the saves are simulated on the local copies
+    x mousemove 908 347 click 3; sleep 1
+    x mousemove 879 402 click 1; sleep 3
+    x mousemove 914 279 click 3; sleep 1
+    x mousemove 885 334 click 1; sleep 3
+    stop_editors; sleep 1
+    rm -f "$S"/cache/cargo/edit/*/.*.swp
+
+    # robots.txt: saved, "Don't Upload"; todo.txt: saved, question open
+    printf 'Disallow: /backups/\n' >> "$S"/cache/cargo/edit/2/robots.txt; sleep 3
+    x mousemove 720 543 click 1; sleep 1
+    printf 'Publish the November report\n' >> "$S"/cache/cargo/edit/1/todo.txt; sleep 3
+    x mousemove 1100 500; sleep 0.5
+    shot "linux-edit-$mode.png"
+}
+
 case "${1:-}" in
     demo)  demo_data ;;
     clean) cleanup ;;
+    edit)
+        trap cleanup EXIT
+        mkdir -p "$OUT"
+        demo_data
+        shoot_edit light
+        shoot_edit dark
+        ;;
     *)
         trap cleanup EXIT
         mkdir -p "$OUT"
         demo_data
         shoot light
         shoot dark
+        shoot_edit light
+        shoot_edit dark
         ;;
 esac
