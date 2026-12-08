@@ -9,6 +9,7 @@ src/window/mod.rs
 src/window/sidebar.rs
 src/window/connection.rs
 src/window/transfers.rs
+src/window/context_menus.rs
 src/window/file_operations.rs
 src/file_panel.rs
 src/dialogs/site_manager/mod.rs
@@ -17,5 +18,8 @@ src/dialogs/site_manager/actions.rs
 src/transfer/item.rs
 src/transfer/queue.rs
 src/dialogs/chmod_dialog.rs
+src/dialogs/new_folder_dialog.rs
 src/dialogs/overwrite_dialog.rs
 src/dialogs/host_key_dialog.rs
+src/edit/mod.rs
+src/dialogs/edit_dialogs.rs

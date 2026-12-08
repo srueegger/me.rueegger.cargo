@@ -11,11 +11,12 @@ import Observation
 import UniformTypeIdentifiers
 
 /// Table with keyboard activation: Return or ⌘↓ opens, ⌘↑ or Backspace goes
-/// up (Backspace as on Linux), Space toggles Quick Look.
+/// up (Backspace as on Linux), Space toggles Quick Look, ⇧⌘N makes a folder.
 final class FileTable: NSTableView {
     var onActivate: (() -> Void)?
     var onUp: (() -> Void)?
     var onQuickLook: (() -> Void)?
+    var onNewFolder: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
@@ -26,6 +27,10 @@ final class FileTable: NSTableView {
             onUp?()
         case (nil, []) where event.charactersIgnoringModifiers == " ":
             onQuickLook?()
+        // No menu of the menu bar has ⇧⌘N, so it arrives here; the context
+        // menu only shows it
+        case (nil, [.command, .shift]) where event.charactersIgnoringModifiers?.lowercased() == "n":
+            onNewFolder?()
         default:
             super.keyDown(with: event)
         }
@@ -87,6 +92,10 @@ final class FileTableController: NSViewController, NSTableViewDataSource, NSTabl
             Task { await model.up() }
         }
         tableView.onQuickLook = { [weak self] in self?.toggleQuickLook() }
+        tableView.onNewFolder = { [weak self] in
+            guard let self, self.model.operations != nil else { return }
+            self.newFolder()
+        }
         let menu = NSMenu()
         menu.delegate = self
         tableView.menu = menu

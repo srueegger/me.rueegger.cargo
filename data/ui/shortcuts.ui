@@ -42,6 +42,12 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes">New Folder</property>
+            <property name="accelerator">&lt;Primary&gt;&lt;Shift&gt;n</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
             <property name="title" translatable="yes">Toggle Hidden Files</property>
             <property name="accelerator">&lt;Primary&gt;h</property>
           </object>

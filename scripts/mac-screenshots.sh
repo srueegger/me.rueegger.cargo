@@ -11,9 +11,10 @@
 #                                             with any tool and save it as NAME)
 #   scripts/mac-screenshots.sh clean          remove demo data and profiles
 #
-# Clicks between the steps (connect, upload, Site Manager, Quick Look) are
-# done by hand. The real sites.json and the system appearance stay untouched:
-# profiles come from CARGO_SITES_PATH, dark mode from a launch argument. The
+# Clicks between the steps (connect, upload, Site Manager, Quick Look, Edit)
+# are done by hand. The real sites.json stays untouched: profiles come from
+# CARGO_SITES_PATH. `launch dark` passes -AppleInterfaceStyle Dark, which
+# macOS 27 ignores; there the system appearance has to be dark instead. The
 # app's preferences (window frame, sidebar, hidden files) are saved by
 # `prepare` and restored by `clean`. `launch` and `clean` quit a running Cargo.
 set -euo pipefail

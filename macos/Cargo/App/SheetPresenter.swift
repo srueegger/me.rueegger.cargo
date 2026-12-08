@@ -13,6 +13,7 @@ import Observation
 enum MainSheet: Identifiable {
     case hostKey(HostKeyRequest)
     case conflict(ConflictRequest)
+    case edit(EditQuestion)
     case password(FfiSite)
     case siteManager(SiteManagerRequest)
 
@@ -20,6 +21,7 @@ enum MainSheet: Identifiable {
         switch self {
         case .hostKey(let request): "host-key-\(request.id)"
         case .conflict(let request): "conflict-\(request.id)"
+        case .edit(let question): "edit-\(question.id)"
         case .password(let site): "password-\(site.id)"
         case .siteManager(let request): "site-manager-\(request.id)"
         }
@@ -35,7 +37,8 @@ enum MainSheet: Identifiable {
 /// the key after its timeout. So everything goes through one `.sheet`: the
 /// next waiting request is presented only when no sheet is up and the last
 /// one has finished going away (`didDismiss`). Host key questions come
-/// first, then conflicts, then the user's own sheets.
+/// first, then conflicts, then the questions of edited files, then the
+/// user's own sheets.
 @MainActor
 @Observable
 final class SheetPresenter {
@@ -60,6 +63,9 @@ final class SheetPresenter {
         if let conflict = model.transfers.conflicts.first {
             return .conflict(conflict)
         }
+        if let question = model.edits.questions.first {
+            return .edit(question)
+        }
         if let site = model.passwordPrompt {
             return .password(site)
         }
@@ -76,6 +82,8 @@ final class SheetPresenter {
             model.hostKeys.questions.contains { $0.id == request.id }
         case .conflict(let request):
             model.transfers.conflicts.contains { $0.id == request.id }
+        case .edit(let question):
+            model.edits.questions.contains { $0.id == question.id }
         case .password(let site):
             model.passwordPrompt?.id == site.id
         case .siteManager(let request):
@@ -98,8 +106,9 @@ final class SheetPresenter {
     }
 
     /// The sheet went away without an answer (its own `dismiss()`, or the
-    /// system): a host key is not trusted, a password or Site Manager
-    /// request is done. A conflict stays and comes back.
+    /// system): a host key is not trusted, an edit question means "Don't
+    /// Upload" or "Cancel", a password or Site Manager request is done. A
+    /// conflict stays and comes back.
     func userDismissed(_ model: AppModel) {
         guard let presented else { return }
         switch presented {
@@ -107,6 +116,8 @@ final class SheetPresenter {
             model.hostKeys.dismissed(request.id)
         case .conflict:
             break
+        case .edit(let question):
+            model.edits.dismissed(question.id)
         case .password(let site):
             if model.passwordPrompt?.id == site.id {
                 model.passwordPrompt = nil

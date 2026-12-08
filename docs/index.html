@@ -660,6 +660,13 @@
             </div>
             <div class="feature-card">
                 <div class="feature-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+                </div>
+                <h3 data-i18n="featEditTitle"></h3>
+                <p data-i18n="featEditDesc"></p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
                 </div>
                 <h3 data-i18n="feat5Title"></h3>
@@ -713,6 +720,20 @@
                 <div class="screenshot-caption">
                     <h3 data-i18n="ss1Title"></h3>
                     <p data-i18n="ss1Desc"></p>
+                </div>
+            </div>
+            <div class="screenshot-item">
+            <div class="compare" data-shot="edit">
+                <img class="compare-light" alt="" width="1440" height="900">
+                <img class="compare-dark" alt="" aria-hidden="true" width="1440" height="900">
+                <input type="range" min="0" max="100" value="50" step="1" data-i18n-label="sliderLabel">
+                <div class="compare-handle" aria-hidden="true"></div>
+                <span class="compare-label light" data-i18n="light" aria-hidden="true"></span>
+                <span class="compare-label dark" data-i18n="dark" aria-hidden="true"></span>
+            </div>
+                <div class="screenshot-caption">
+                    <h3 data-i18n="ss4Title"></h3>
+                    <p data-i18n="ss4Desc"></p>
                 </div>
             </div>
             <div class="screenshot-item">
@@ -835,6 +856,8 @@
                 feat4Desc: 'Visuelle Fortschrittsanzeige für jede Übertragung in der Warteschlange, mit Geschwindigkeit und Restzeit.',
                 featPauseTitle: 'Pausieren und fortsetzen',
                 featPauseDesc: 'Übertragungen pausieren, fortsetzen, abbrechen und wiederholen. Das Fortsetzen macht dort weiter, wo die Datei aufgehört hat. Die Dateilisten bleiben während der Übertragung benutzbar.',
+                featEditTitle: 'Dateien bearbeiten',
+                featEditDesc: 'Eine Datei vom Server in der Standard-App öffnen: Beim Speichern lädt Cargo sie wieder hoch. Hat jemand anderes die Datei auf dem Server geändert, fragt Cargo vor dem Überschreiben nach. Bei FTP erkennt Cargo eine Änderung an Grösse und Änderungszeit, die auf die Minute genau ist.',
                 featHostKeyTitle: 'Serverschlüssel prüfen',
                 featHostKeyDesc: 'SFTP prüft den Schlüssel des Servers. Unbekannte Schlüssel bestätigst du mit Fingerabdruck, bei einem geänderten Schlüssel warnt Cargo deutlich.',
                 feat5Title: 'Konfliktbehandlung',
@@ -855,6 +878,8 @@
                 ss2Desc: 'Wenn eine Datei am Zielort existiert, stehen verschiedene Optionen zur Verfügung — auch für die gesamte Warteschlange.',
                 ss3Title: 'Übersicht vom Server',
                 ss3Desc: 'Mit der Leertaste siehst du entfernte Dateien an, ohne sie selbst herunterzuladen.',
+                ss4Title: 'Dateien bearbeiten',
+                ss4Desc: 'Speicherst du eine Datei vom Server in deinem Editor, fragt Cargo, ob es sie hochladen soll. Bearbeitete Dateien siehst du über der Warteschlange.',
                 installTitle: 'Installation',
                 installSubtitle: 'Cargo ist als Flatpak verfügbar.',
                 macSubtitle: 'Die Mac-App ist eine Alpha-Version und wird als ZIP-Datei auf GitHub angeboten.',
@@ -891,6 +916,8 @@
                 feat4Desc: 'Visual progress tracking for every transfer in the queue, with speed and remaining time.',
                 featPauseTitle: 'Pause and Resume',
                 featPauseDesc: 'Pause, resume, cancel and retry transfers. Resuming continues where the file stopped, and the file lists stay usable while files transfer.',
+                featEditTitle: 'Edit Files',
+                featEditDesc: 'Open a server file in your default app and Cargo uploads it again when you save. If someone else changed the file on the server, Cargo asks before it overwrites it. On FTP, Cargo detects a change by size and modification time, which is exact to the minute.',
                 featHostKeyTitle: 'Server Key Verification',
                 featHostKeyDesc: 'SFTP checks the server key. Unknown keys are confirmed with their fingerprint, and a changed key triggers a clear warning.',
                 feat5Title: 'Conflict Handling',
@@ -911,6 +938,8 @@
                 ss2Desc: 'When a file exists at the destination, choose from multiple options — apply to the entire queue if needed.',
                 ss3Title: 'Quick Look from the Server',
                 ss3Desc: 'Press Space to look at remote files without downloading them yourself.',
+                ss4Title: 'Edit Files',
+                ss4Desc: 'Save a server file in your editor and Cargo asks whether to upload it. Edited files are listed above the transfer queue.',
                 installTitle: 'Installation',
                 installSubtitle: 'Cargo is available as a Flatpak.',
                 macSubtitle: 'The Mac app is an alpha and comes as a ZIP file on GitHub.',
@@ -956,7 +985,8 @@
             overview: 'Cargo',
             'site-manager': t.ss1Title,
             conflict: t.ss2Title,
-            quicklook: t.ss3Title
+            quicklook: t.ss3Title,
+            edit: t.ss4Title
         };
 
         function detectPlatform() {

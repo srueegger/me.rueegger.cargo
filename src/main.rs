@@ -9,6 +9,7 @@
 mod application;
 mod config;
 mod dialogs;
+mod edit;
 mod file_item;
 mod file_panel;
 mod keyring;

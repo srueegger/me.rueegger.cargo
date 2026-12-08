@@ -9,7 +9,8 @@
 import AppKit
 
 /// Context menu of a file list, as in `src/window/context_menus.rs`:
-/// Upload or Download, Rename, Delete, Permissions, New Folder, Refresh.
+/// Upload or Download, Edit (one server file), Rename, Delete, Permissions,
+/// New Folder (⇧⌘N), Refresh.
 extension FileTableController {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -26,6 +27,13 @@ extension FileTableController {
             let item = menu.addItem(withTitle: title, action: #selector(transferSelection), keyEquivalent: "")
             item.target = self
             item.isEnabled = model.canTransferSelected?() ?? false
+        }
+        if !selection.isEmpty, model.side == .remote, model.onEdit != nil {
+            let edit = menu.addItem(withTitle: String(localized: "Edit"), action: #selector(editSelection), keyEquivalent: "")
+            edit.target = self
+            edit.isEnabled = Self.canEdit(selection, in: model)
+        }
+        if menu.numberOfItems > 0 {
             menu.addItem(.separator())
         }
         if !selection.isEmpty {
@@ -41,7 +49,8 @@ extension FileTableController {
             permissions.isEnabled = selection.count == 1 && hasOperations
             menu.addItem(.separator())
         }
-        let folder = menu.addItem(withTitle: String(localized: "New Folder"), action: #selector(newFolder), keyEquivalent: "")
+        let folder = menu.addItem(withTitle: String(localized: "New Folder"), action: #selector(newFolder), keyEquivalent: "n")
+        folder.keyEquivalentModifierMask = [.command, .shift]
         folder.target = self
         folder.isEnabled = hasOperations
         let refresh = menu.addItem(withTitle: String(localized: "Refresh"), action: #selector(refreshList), keyEquivalent: "")
@@ -57,7 +66,18 @@ extension FileTableController {
         Task { await model.reload() }
     }
 
-    @objc private func newFolder() {
+    /// "Edit" is for exactly one file of the server, not for folders.
+    static func canEdit(_ selection: [FfiEntry], in model: FileListModel) -> Bool {
+        model.side == .remote && model.onEdit != nil && selection.count == 1 && !selection[0].isDir
+    }
+
+    @objc private func editSelection() {
+        let selection = selectedRows
+        guard Self.canEdit(selection, in: model) else { return }
+        model.onEdit?(selection[0])
+    }
+
+    @objc func newFolder() {
         let model = model
         let window = view.window
         Task {

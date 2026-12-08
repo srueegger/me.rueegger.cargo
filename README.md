@@ -15,6 +15,7 @@ The website shows every screenshot with a light/dark slider:
 | ![Overview on Linux](docs/screenshots/linux-overview-light.png) | ![Overview on Linux, dark](docs/screenshots/linux-overview-dark.png) |
 | ![Site Manager on Linux](docs/screenshots/linux-site-manager-light.png) | ![Site Manager on Linux, dark](docs/screenshots/linux-site-manager-dark.png) |
 | ![Conflict dialog on Linux](docs/screenshots/linux-conflict-light.png) | ![Conflict dialog on Linux, dark](docs/screenshots/linux-conflict-dark.png) |
+| ![Editing a server file on Linux](docs/screenshots/linux-edit-light.png) | ![Editing a server file on Linux, dark](docs/screenshots/linux-edit-dark.png) |
 
 ### macOS (Alpha)
 
@@ -23,6 +24,7 @@ The website shows every screenshot with a light/dark slider:
 | ![Overview on macOS](docs/screenshots/macos-overview-light.png) | ![Overview on macOS, dark](docs/screenshots/macos-overview-dark.png) |
 | ![Site Manager on macOS](docs/screenshots/macos-site-manager-light.png) | ![Site Manager on macOS, dark](docs/screenshots/macos-site-manager-dark.png) |
 | ![Quick Look from the server](docs/screenshots/macos-quicklook-light.png) | ![Quick Look from the server, dark](docs/screenshots/macos-quicklook-dark.png) |
+| ![Editing a server file on macOS](docs/screenshots/macos-edit-light.png) | ![Editing a server file on macOS, dark](docs/screenshots/macos-edit-dark.png) |
 
 ## Features
 
@@ -35,6 +37,8 @@ The website shows every screenshot with a light/dark slider:
 - **Pause and Resume** — Pause, resume, cancel and retry transfers; resuming continues where the file stopped
 - **Works While Transferring** — Transfers run over their own connection, so the file lists stay usable
 - **SFTP Server Key Verification** — Trust on first use, with a clear warning when a server's key changes
+- **Edit Remote Files** — Open a server file in your default app; saving uploads it again (Cargo asks first, once per file if you like) and never silently overwrites a file someone else changed on the server (with FTP, a change of the same size within the same minute can go unnoticed). Open files are listed above the transfer queue
+- **New Folder** — Create folders in both lists with Ctrl+Shift+N (Cmd+Shift+N on macOS)
 - **Synchronized Navigation** — Optionally keep both panels in sync when changing directories
 - **GNOME Integration** — Follows GNOME Human Interface Guidelines with native libadwaita look
 

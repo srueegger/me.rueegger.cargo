@@ -58,6 +58,8 @@ final class AppModel {
     var sites: SitesModel
     let browser: BrowserModel
     let transfers: TransferQueueModel
+    /// Server files open in an editor (`EditedFilesView`).
+    let edits: EditSessionsModel
     /// SFTP server keys waiting for the user (`HostKeySheet`).
     let hostKeys: HostKeyModel
     var connection: FfiConnection?
@@ -79,6 +81,7 @@ final class AppModel {
         sites: SitesModel = SitesModel(),
         browser: BrowserModel = BrowserModel(),
         transfers: TransferQueueModel = TransferQueueModel(),
+        edits: EditSessionsModel = EditSessionsModel(),
         hostKeys: HostKeyModel = HostKeyModel(),
         connector: Connector? = nil,
         closer: @escaping Closer = { connection in
@@ -88,7 +91,10 @@ final class AppModel {
         self.sites = sites
         self.browser = browser
         self.transfers = transfers
+        self.edits = edits
         self.hostKeys = hostKeys
+        // Each connection's queue also carries its edit sessions
+        transfers.edits = edits
         // The real server; unknown or changed SFTP keys are asked in the window
         self.connector = connector ?? { site, secret in
             try await FfiConnection.connect(site: site, secret: secret, verifier: HostKeyBridge(model: hostKeys))
@@ -108,6 +114,9 @@ final class AppModel {
         }
         transfers.onRelease = { [weak self] connection in
             self?.close(connection)
+        }
+        edits.onError = { [weak self] message in
+            self?.errorMessage = String(localized: "Error: \(message)")
         }
     }
 
@@ -134,6 +143,11 @@ final class AppModel {
     /// (`transfers.onRelease`), and closing it never delays this connect.
     func connect(_ site: FfiSite, secret: String?) async {
         guard !isConnecting else { return }
+        // Switching sites ends the edit sessions as disconnecting does
+        if connection != nil, !(await edits.confirmEnd()) {
+            return
+        }
+        guard !isConnecting else { return }
         isConnecting = true
         defer {
             isConnecting = false
@@ -155,8 +169,16 @@ final class AppModel {
     }
 
     /// Detach the connection; its queue releases it (see `connect`).
+    /// Unsent changes of edited files are asked about first: "Cancel"
+    /// stays connected, "Upload" sends them over the detached queue.
     func disconnect() async {
-        guard connection != nil else { return }
+        guard let current = connection else { return }
+        guard await edits.confirmEnd(), connection === current else { return }
+        detachConnection()
+    }
+
+    /// Without asking: unsent edits stay as "Disconnected" (connection lost).
+    private func detachConnection() {
         browser.detach()
         transfers.detach()
         connection = nil
@@ -176,11 +198,12 @@ final class AppModel {
 
     /// A failed remote listing means the connection is gone (Linux:
     /// `connection-error` → disconnect). Errors of a connection that is no
-    /// longer the current one are ignored.
+    /// longer the current one are ignored. Edited files with unsent
+    /// changes stay, "Disconnected", for an upload after reconnecting.
     func handleConnectionError(_ message: String, from failed: FfiConnection) async {
         guard let connection, connection === failed else { return }
         errorMessage = String(localized: "Error: \(message)")
-        await disconnect()
+        detachConnection()
     }
 
     /// Expand folders and queue the files (`enqueue_items` on Linux) on the
@@ -251,6 +274,13 @@ final class AppModel {
         let remoteDir = site.remoteDir.flatMap { $0.isEmpty ? nil : $0 } ?? connection.currentDir()
         let remote = FileListModel(side: .remote, source: RemoteSource(connection: connection), path: remoteDir)
         remote.operations = RemoteOperations(connection: connection)
+        remote.onEdit = { [weak self, weak remote] entry in
+            guard let self, let remote, connection === self.connection else { return }
+            if self.edits.edit(remotePath: joinRemote(dir: remote.path, name: entry.name)) != nil {
+                // The download shows in the queue
+                self.transfers.isRevealed = true
+            }
+        }
         remote.onPromise = { [weak self] entry, dir, url in
             guard let self else { throw CancellationError() }
             try await self.writePromise(entry, remoteDir: dir, to: url, on: connection)

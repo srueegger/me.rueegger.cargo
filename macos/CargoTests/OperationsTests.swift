@@ -6,6 +6,7 @@
 // the Free Software Foundation; either version 2 of the License, or
 // (at your option) any later version.
 
+import AppKit
 import XCTest
 @testable import Cargo
 
@@ -102,5 +103,51 @@ final class DeleteAlertKeyTests: XCTestCase {
         let other = key("x", code: 7, window: window)
         XCTAssertNotNil(OperationDialogs.escapeHandler(cancel: cancel)(other))
         XCTAssertEqual(spy.clicks, ["cancel", "cancel"])
+    }
+}
+
+/// "New Folder" carries ⇧⌘N in the context menu and the list reacts to it.
+@MainActor
+final class NewFolderShortcutTests: XCTestCase {
+    private func controller(side: Side = .local) -> FileTableController {
+        let model = FileListModel(side: side, source: LocalSource(), path: NSTemporaryDirectory())
+        let controller = FileTableController(model: model)
+        _ = controller.view
+        return controller
+    }
+
+    func testNewFolderHasShortcut() throws {
+        let controller = controller()
+        let menu = NSMenu()
+        controller.menuNeedsUpdate(menu)
+
+        let item = try XCTUnwrap(menu.items.first { $0.title == String(localized: "New Folder") })
+        XCTAssertEqual(item.keyEquivalent, "n")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+    }
+
+    func testTableHandlesTheShortcut() {
+        let table = FileTable()
+        var asked = 0
+        table.onNewFolder = { asked += 1 }
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "N", charactersIgnoringModifiers: "N",
+            isARepeat: false, keyCode: 45
+        )!
+        table.keyDown(with: event)
+        XCTAssertEqual(asked, 1)
+    }
+
+    func testEditOnlyForOneRemoteFile() throws {
+        let model = FileListModel(side: .remote, source: LocalSource(), path: "/srv")
+        model.onEdit = { _ in }
+        let controller = FileTableController(model: model)
+        _ = controller.view
+        XCTAssertTrue(FileTableController.canEdit([entry("a.txt")], in: model))
+        XCTAssertFalse(FileTableController.canEdit([entry("docs", dir: true)], in: model))
+        XCTAssertFalse(FileTableController.canEdit([entry("a.txt"), entry("b.txt")], in: model))
+        let local = FileListModel(side: .local, source: LocalSource(), path: "/")
+        XCTAssertFalse(FileTableController.canEdit([entry("a.txt")], in: local))
     }
 }

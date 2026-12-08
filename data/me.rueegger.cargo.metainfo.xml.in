@@ -39,6 +39,10 @@
       <caption>Choosing what happens when a file already exists</caption>
       <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-conflict-light.png</image>
     </screenshot>
+    <screenshot>
+      <caption>Editing server files: Cargo asks before it uploads a saved change</caption>
+      <image>https://raw.githubusercontent.com/srueegger/me.rueegger.cargo/main/docs/screenshots/linux-edit-light.png</image>
+    </screenshot>
   </screenshots>
 
   <url type="homepage">https://github.com/srueegger/me.rueegger.cargo</url>
@@ -53,6 +57,17 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="51.2" date="2026-12-07">
+      <description>
+        <p>Remote files can now be edited in your default app, and folders can be created in both file lists.</p>
+        <ul>
+          <li>Edit a file on the server: it opens in your default app and Cargo uploads it again when you save; Cargo asks the first time, and you can choose not to be asked again for that file</li>
+          <li>Cargo never silently overwrites a file that someone else changed on the server; it asks first (with FTP, a change of the same size within the same minute can go unnoticed)</li>
+          <li>Files you are editing are listed above the transfer queue; Cargo warns about changes that are not uploaded yet when disconnecting or quitting</li>
+          <li>New Folder in both file lists, also with Ctrl+Shift+N</li>
+        </ul>
+      </description>
+    </release>
     <release version="51.1" date="2026-11-30">
       <description>
         <p>Transfers can now be paused, resumed and retried, and Cargo checks SFTP server keys.</p>

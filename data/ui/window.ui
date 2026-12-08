@@ -178,6 +178,45 @@
                           <object class="GtkBox">
                             <property name="orientation">vertical</property>
 
+                            <!-- Edited files, above the queue -->
+                            <child>
+                              <object class="GtkBox" id="edited_files_box">
+                                <property name="orientation">vertical</property>
+                                <property name="visible">false</property>
+                                <child>
+                                  <object class="GtkSeparator"/>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="label" translatable="yes">Edited Files</property>
+                                    <property name="xalign">0</property>
+                                    <property name="margin-start">8</property>
+                                    <property name="margin-end">8</property>
+                                    <property name="margin-top">8</property>
+                                    <property name="margin-bottom">8</property>
+                                    <style>
+                                      <class name="heading"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkScrolledWindow">
+                                    <property name="max-content-height">120</property>
+                                    <property name="propagate-natural-height">true</property>
+                                    <property name="hscrollbar-policy">never</property>
+                                    <property name="child">
+                                      <object class="GtkListBox" id="edited_files_list">
+                                        <property name="selection-mode">none</property>
+                                        <style>
+                                          <class name="rich-list"/>
+                                        </style>
+                                      </object>
+                                    </property>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+
                             <!-- Queue header -->
                             <child>
                               <object class="GtkSeparator"/>

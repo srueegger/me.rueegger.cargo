@@ -3,6 +3,8 @@ use libadwaita as adw;
 
 use gettextrs::gettext;
 
+use cargo_core::transfer::join_remote;
+
 use super::CargoWindow;
 
 impl CargoWindow {
@@ -41,6 +43,24 @@ impl CargoWindow {
                 }
             }
         });
+    }
+
+    /// "Edit" on a server file: open it in the default app and upload it
+    /// when it is saved.
+    pub(crate) fn on_edit_remote(&self) {
+        let imp = self.imp();
+        let selected = imp.right_panel.selected_items();
+        let [item] = selected.as_slice() else { return };
+        if item.is_dir() || self.get_connection().is_none() {
+            return;
+        }
+        let remote_path = join_remote(&imp.right_panel.remote_path(), &item.name());
+        if !imp.edit_sessions.get().unwrap().edit(&remote_path) {
+            let text = gettext("Could not open “%s”: %s")
+                .replacen("%s", &item.name(), 1)
+                .replacen("%s", &gettext("The local copy could not be created."), 1);
+            imp.toast_overlay.add_toast(adw::Toast::new(&text));
+        }
     }
 
     pub(crate) fn on_rename_remote(&self) {
@@ -92,6 +112,85 @@ impl CargoWindow {
                 }
             }
         });
+    }
+
+    /// New folder in the list that has the focus (the left one if neither has).
+    pub(crate) fn on_new_folder_focused(&self) {
+        let imp = self.imp();
+        let in_right = gtk::prelude::GtkWindowExt::focus(self).is_some_and(|w| {
+            w == *imp.right_panel.upcast_ref::<gtk::Widget>()
+                || w.is_ancestor(&*imp.right_panel)
+        });
+        if in_right {
+            if self.get_connection().is_some() {
+                self.on_new_folder_remote();
+            }
+        } else {
+            self.on_new_folder_local();
+        }
+    }
+
+    pub(crate) fn on_new_folder_local(&self) {
+        let base_path = self.imp().left_panel.current_path();
+
+        let window_weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            let Some(window) = window_weak.upgrade() else { return; };
+
+            let Some(name) = crate::dialogs::show_new_folder_dialog(&window).await else {
+                return;
+            };
+
+            match std::fs::create_dir(base_path.join(&name)) {
+                Ok(()) => {
+                    let panel = &window.imp().left_panel;
+                    panel.reload();
+                    panel.select_name(&name);
+                }
+                Err(e) => window.show_folder_error(&e.to_string()),
+            }
+        });
+    }
+
+    pub(crate) fn on_new_folder_remote(&self) {
+        let remote_dir = self.imp().right_panel.remote_path();
+
+        let window_weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            let Some(window) = window_weak.upgrade() else { return; };
+
+            let Some(name) = crate::dialogs::show_new_folder_dialog(&window).await else {
+                return;
+            };
+
+            let Some(conn) = window.get_connection() else {
+                let toast = adw::Toast::new(&gettext("Connect to a server first"));
+                window.imp().toast_overlay.add_toast(toast);
+                return;
+            };
+
+            let path = if remote_dir.ends_with('/') {
+                format!("{}{}", remote_dir, name)
+            } else {
+                format!("{}/{}", remote_dir, name)
+            };
+
+            match conn.mkdir(&path).await {
+                Ok(()) => {
+                    let panel = &window.imp().right_panel;
+                    panel.reload();
+                    panel.select_name(&name);
+                }
+                Err(e) => window.show_folder_error(&e.to_string()),
+            }
+        });
+    }
+
+    fn show_folder_error(&self, message: &str) {
+        let toast = adw::Toast::new(
+            &gettext("Could not create folder: %s").replace("%s", message),
+        );
+        self.imp().toast_overlay.add_toast(toast);
     }
 
     pub(crate) fn on_chmod_remote(&self) {

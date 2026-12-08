@@ -31,6 +31,8 @@ The Rust code is a Cargo workspace with two packages:
     expanding selected folders into single-file transfers (`expand`) and
     the decisions for existing destinations (`ConflictAction`,
     `should_transfer`, rename scheme)
+  - `edit.rs`: editing remote files (`EditSessions`, see [Editing Remote
+    Files](#editing-remote-files))
   - `local.rs`: reading local directories in the same shape as remote ones
   - `format.rs`: human-readable sizes
 - **`cargo-app`** (repo root, `src/`): the GNOME app. UI, dialogs, the
@@ -104,6 +106,56 @@ removed and keep their partial files (`discard_inactive`, then
 The GTK app reloads the destination panel after each completed or failed
 transfer. Remote listings carry a load generation so that only the newest
 of several overlapping reloads fills the list.
+
+### Editing Remote Files
+
+"Edit" on a server file opens it in the system's default app and uploads it
+again when it is saved. The rules live in `core/src/edit.rs`
+(`EditSessions`, one per window/app), the apps only open the editor, watch
+the files and show the dialogs.
+
+- **Session**: `EditSessions::open` downloads the file over the connection's
+  queue (`enqueue_front`) into a folder of its own, `<cache>/<session>/<name>`
+  (the editor sees the file name). Cache roots: GNOME
+  `glib::user_cache_dir()/cargo/edit` (Flatpak:
+  `~/.var/app/me.rueegger.cargo/cache`), macOS
+  `FileManager.temporaryDirectory/Cargo-Edit`. Opening the same server file
+  again reuses the session. Sessions do not survive a restart; the cache
+  folder of a session is removed when it ends and on quit.
+- **Watching** (apps): a `gio::FileMonitor` (GNOME) or a `DispatchSource`
+  (macOS) on the session *folder*, not the file, so editors that save via
+  rename are noticed. Events are debounced: after 1 s without a further
+  event the app calls `EditSessions::file_changed`.
+- **Decision** (core): the content hash is compared with the last download
+  or upload; equal means nothing happens. Otherwise Cargo asks
+  (`EditPrompter::ask_upload`) unless "Für diese Datei nicht mehr fragen"
+  was ticked, then uploads. A save during a running upload queues exactly
+  one more round.
+- **Foreign changes**: every upload is a `TransferRequest` with
+  `overwrite: Some(Overwrite::IfUnchanged { size, modified })` taken from the
+  server listing at download/upload time. The queue worker checks this
+  right before the upload (not when enqueuing); if size or time differ, or
+  the file is gone, the item is skipped with the note `REMOTE_CHANGED` and
+  the core asks `EditPrompter::ask_overwrite_changed`, also for files marked
+  "do not ask again". Only "Überschreiben" enqueues again with
+  `Overwrite::Always`. Both variants skip the conflict resolver. Plain
+  transfers use `overwrite: None`.
+- **FTP limitation**: FTP `LIST` often reports modification times only to
+  the minute, so a foreign change with the same size within the same minute
+  goes unnoticed. SFTP is not affected.
+- **Observers**: `EditObserver` (session added/changed/removed, `open_file`)
+  and `EditPrompter` (the questions). The queue's events reach the core
+  through `EditSessions::queue_observer(inner)`, which wraps the frontend's
+  `TransferObserver`; its callbacks only push into a channel because they
+  run under the queue's lock.
+- **Disconnect and quit**: sessions with unsent changes ask "Hochladen",
+  "Verwerfen" or "Abbrechen" before disconnecting; uploads continue on a
+  detached queue. `holds_queue(queue)` tells the frontend to keep that queue
+  (and its connection) alive until no session needs it. On quit, unsent
+  changes are listed and only "Verwerfen und beenden" or "Abbrechen" is
+  offered; nothing is uploaded.
+- **UI**: the "Edited Files" section above the transfer queue (state, Upload
+  and Close buttons).
 
 ### SFTP Host Keys
 
@@ -250,7 +302,7 @@ them. Run it after every update of `suppaftp`, `russh` or `russh-sftp`.
 
 Cargo follows the GNOME version scheme (since 51.0, before that 0.x):
 
-- **MAJOR.MINOR**, e.g. 51.0, 51.1
+- **MAJOR.MINOR**, e.g. 51.0, 51.1, 51.2
 - MAJOR: GNOME runtime (51 = GNOME 51)
 - MINOR: releases within that GNOME cycle
 - `Cargo.toml` needs three components and carries `MAJOR.MINOR.0`; the
@@ -351,7 +403,7 @@ The project has a product landing page served via GitHub Pages from the `docs/` 
 - **Platforms:** a Linux/macOS switch (detected from the browser, choice kept in `localStorage`) swaps screenshots, feature cards and install steps; elements carry `data-platform`
 - **Screenshots on the page:** each is a light/dark slider (`.compare`, a range input over two stacked images)
 
-Linux screenshots: `scripts/vm-screenshots.sh` (debug build and test servers in the VM). macOS screenshots: `scripts/mac-screenshots.sh prepare|launch|shot|clean`; the clicks in between are manual.
+Linux screenshots: `scripts/vm-screenshots.sh` (debug build and test servers in the VM). It takes the overview, conflict, Site Manager and edit views; `vm-shoot.sh edit` inside the VM retakes only the edit view (`linux-edit-*`). The VM opens "Edit" in a terminal vim, which the script closes; the saves are simulated by appending to the local copies in the cache. macOS screenshots: `scripts/mac-screenshots.sh prepare|launch|shot|clean`; the clicks in between are manual. The edit view (`macos-edit-*`) uses `robots.txt` and `todo.txt` from the demo data, opened in TextEdit. `shot` needs Screen Recording permission for the calling process; without it, capture the window region with another tool and scale it to the size of the other macOS screenshots (1394×868).
 
 ## i18n / Translations
 
@@ -400,6 +452,7 @@ me.rueegger.cargo/
 │       ├── sites.rs        # Site profile persistence (sites.json)
 │       ├── format.rs       # format_size
 │       ├── local.rs        # Local directory listing
+│       ├── edit.rs         # Edit sessions for remote files
 │       ├── transfer/       # Queue, folder expansion, conflict decisions
 │       └── protocol/       # Protocol trait, FTP/FTPS, SFTP, integration tests
 ├── build.rs                # GResource compilation
@@ -454,7 +507,7 @@ me.rueegger.cargo/
     │   ├── sidebar.rs      # Sidebar with saved connections
     │   ├── connection.rs   # Connect/disconnect logic
     │   ├── transfers.rs    # Transfer buttons, queue UI, enqueue logic
-    │   ├── file_operations.rs  # Rename, delete, chmod
+    │   ├── file_operations.rs  # Rename, delete, chmod, new folder
     │   ├── drag_drop.rs    # Drag-and-drop between panels
     │   ├── context_menus.rs    # Right-click context menus
     │   └── sync_nav.rs     # Synchronized navigation
@@ -464,12 +517,17 @@ me.rueegger.cargo/
     │   ├── item.rs         # GObject wrapper for transfer queue entries
     │   └── queue.rs        # Transfer queue (GTK-bound; decisions come from cargo-core)
     │
+    ├── edit/               # GNOME side of edit sessions (folder monitors, launcher, cache)
+    │   └── mod.rs
+    │
     ├── dialogs/
     │   ├── mod.rs
     │   ├── chmod_dialog.rs
     │   ├── delete_dialog.rs
     │   ├── overwrite_dialog.rs  # UI only; ConflictAction etc. from cargo-core
     │   ├── rename_dialog.rs
+    │   ├── new_folder_dialog.rs
+    │   ├── edit_dialogs.rs  # edit-session questions
     │   └── site_manager/   # Site manager dialog
     │       ├── mod.rs      # imp struct, signals, coordination
     │       ├── form.rs     # Form population, saving, field handlers

@@ -17,19 +17,24 @@ struct BrowserView: View {
 
     private var browser: BrowserModel { model.browser }
 
+    /// The queue, or edited files above it.
+    private var showsTransfers: Bool {
+        model.transfers.isRevealed || !model.edits.sessions.isEmpty
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             EvenSplitView(
                 left: FilePanelView(model: browser.local),
                 right: RemotePane(model: model)
             )
-            if model.transfers.isRevealed {
+            if showsTransfers {
                 Divider()
-                TransferListView(model: model.transfers)
+                TransferListView(model: model.transfers, edits: model.edits)
                     .transition(.move(edge: .bottom))
             }
         }
-        .animation(.default, value: model.transfers.isRevealed)
+        .animation(.default, value: showsTransfers)
         .toolbar {
             ToolbarItemGroup {
                 Button {

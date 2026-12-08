@@ -5,7 +5,7 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: cargo-app 51.1\n"
+"Project-Id-Version: cargo-app 51.2\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-02-24\n"
 "PO-Revision-Date: 2026-02-24\n"
@@ -168,6 +168,10 @@ msgstr "Beenden"
 #: data/ui/shortcuts.ui
 msgid "File Browsing"
 msgstr "Dateien durchsuchen"
+
+#: data/ui/shortcuts.ui src/dialogs/new_folder_dialog.rs src/window/context_menus.rs
+msgid "New Folder"
+msgstr "Neuer Ordner"
 
 #: data/ui/shortcuts.ui
 msgid "Toggle Hidden Files"
@@ -637,7 +641,7 @@ msgstr "Dateioperationen anzeigen"
 # ── sidebar context menu ─────────────────────────────────────
 #
 
-#: src/window/sidebar.rs
+#: src/window/sidebar.rs src/window/context_menus.rs
 msgid "Edit"
 msgstr "Bearbeiten"
 
@@ -776,3 +780,116 @@ msgstr "Schlüsseltyp"
 #: src/dialogs/host_key_dialog.rs
 msgid "Fingerprint"
 msgstr "Fingerabdruck"
+
+#: src/dialogs/new_folder_dialog.rs
+msgid "Create"
+msgstr "Erstellen"
+
+#: src/window/file_operations.rs
+msgid "Could not create folder: %s"
+msgstr "Ordner konnte nicht erstellt werden: %s"
+
+#
+# ── Editing remote files (51.2) ─────────────────────────────
+#
+
+#: data/ui/window.ui
+msgid "Edited Files"
+msgstr "Bearbeitete Dateien"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Opening"
+msgstr "Wird geöffnet"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Open"
+msgstr "Geöffnet"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Uploading"
+msgstr "Wird hochgeladen"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Paused"
+msgstr "Pausiert"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Changes not uploaded"
+msgstr "Nicht hochgeladene Änderungen"
+
+#: src/edit/mod.rs
+msgctxt "edit session"
+msgid "Disconnected"
+msgstr "Verbindung getrennt"
+
+#: src/edit/mod.rs
+msgid "Close"
+msgstr "Schliessen"
+
+#: src/edit/mod.rs
+msgid ""
+"Cargo cannot notice saves of “%s” (%s). Close it under Edited Files to "
+"upload your changes."
+msgstr ""
+"Cargo kann Speichervorgänge von „%s“ nicht erkennen (%s). Schliessen Sie die Datei unter „Bearbeitete Dateien“, um Ihre Änderungen hochzuladen."
+
+#: src/edit/mod.rs src/window/file_operations.rs
+msgid "Could not open “%s”: %s"
+msgstr "„%s“ konnte nicht geöffnet werden: %s"
+
+#: src/window/file_operations.rs
+msgid "The local copy could not be created."
+msgstr "Die lokale Kopie konnte nicht angelegt werden."
+
+#: src/dialogs/edit_dialogs.rs
+msgid "“%s” was changed"
+msgstr "„%s“ wurde geändert"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Upload the change to the server?"
+msgstr "Die Änderung auf den Server hochladen?"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Don't ask again for this file"
+msgstr "Für diese Datei nicht mehr fragen"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Don't Upload"
+msgstr "Nicht hochladen"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "“%s” was changed on the server"
+msgstr "„%s“ wurde auf dem Server geändert"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Someone changed the file on the server since you opened it. Upload your change anyway and overwrite theirs?"
+msgstr "Seit Sie die Datei geöffnet haben, hat jemand sie auf dem Server geändert. Ihre Änderung trotzdem hochladen und die andere überschreiben?"
+
+#: src/dialogs/edit_dialogs.rs src/window/mod.rs
+msgid "Changes Not Uploaded"
+msgstr "Nicht hochgeladene Änderungen"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Changes to these files were not uploaded: %s"
+msgstr "Änderungen an diesen Dateien wurden nicht hochgeladen: %s"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Discard"
+msgstr "Verwerfen"
+
+#: src/dialogs/edit_dialogs.rs
+msgid "Changes to these files were not uploaded and will be lost: %s"
+msgstr "Änderungen an diesen Dateien wurden nicht hochgeladen und gehen verloren: %s"
+
+#: src/window/mod.rs
+msgid "Discard and Quit"
+msgstr "Verwerfen und beenden"
+
+#: src/window/connection.rs
+msgid "Changes to %s were kept and can be uploaded after reconnecting"
+msgstr "Änderungen an %s wurden behalten und lassen sich nach dem Verbinden hochladen"

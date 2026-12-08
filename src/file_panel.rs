@@ -68,6 +68,9 @@ mod imp {
         pub list_store: OnceCell<gio::ListStore>,
         /// Bumped on every remote load; only the newest result is shown.
         pub load_generation: std::cell::Cell<u64>,
+        /// Name to select once it shows up in the list (set by `select_name`
+        /// while a remote reload is still running).
+        pub pending_select: RefCell<Option<String>>,
         pub settings: OnceCell<gio::Settings>,
 
         // Remote mode state
@@ -467,6 +470,44 @@ impl FilePanel {
         }
     }
 
+    /// Select the item with this name, replacing the selection, and scroll it
+    /// into view. If the list does not have it yet (a remote reload is still
+    /// running), it is selected as soon as the listing arrives.
+    pub fn select_name(&self, name: &str) {
+        if !self.try_select_name(name) {
+            *self.imp().pending_select.borrow_mut() = Some(name.to_string());
+        }
+    }
+
+    fn try_select_name(&self, name: &str) -> bool {
+        let cv = &*self.imp().column_view;
+        let Some(model) = cv.model() else { return false };
+        let Some(sel) = model.downcast_ref::<gtk::MultiSelection>() else {
+            return false;
+        };
+        for i in 0..sel.n_items() {
+            let is_match = sel
+                .item(i)
+                .and_then(|o| o.downcast::<FileItem>().ok())
+                .is_some_and(|item| item.name() == name);
+            if is_match {
+                sel.unselect_all();
+                sel.select_item(i, true);
+                cv.scroll_to(i, None, gtk::ListScrollFlags::FOCUS, None);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Apply a `select_name` that had to wait for the listing.
+    fn apply_pending_select(&self) {
+        let pending = self.imp().pending_select.borrow_mut().take();
+        if let Some(name) = pending {
+            self.try_select_name(&name);
+        }
+    }
+
     pub fn column_view(&self) -> &gtk::ColumnView {
         &self.imp().column_view
     }
@@ -478,6 +519,7 @@ impl FilePanel {
     pub fn select_at_coords(&self, x: f64, y: f64) {
         let cv = &*self.imp().column_view;
         let Some(picked) = cv.pick(x, y, gtk::PickFlags::DEFAULT) else {
+            self.unselect_all_rows();
             return;
         };
         // Walk up the widget tree to find a widget tagged with "fp-row-{pos}"
@@ -498,6 +540,16 @@ impl FilePanel {
                 }
             }
             widget = w.parent();
+        }
+        // Not on a row (empty area): nothing is selected for the menu
+        self.unselect_all_rows();
+    }
+
+    fn unselect_all_rows(&self) {
+        if let Some(model) = self.imp().column_view.model() {
+            if let Some(sel) = model.downcast_ref::<gtk::MultiSelection>() {
+                sel.unselect_all();
+            }
         }
     }
 
@@ -590,6 +642,7 @@ impl FilePanel {
                     &ngettext("%u item", "%u items", n)
                         .replace("%u", &n.to_string()),
                 );
+                self.apply_pending_select();
             }
             Err(e) => {
                 imp.status_label.set_label(
@@ -658,6 +711,7 @@ impl FilePanel {
                         &ngettext("%u item", "%u items", n)
                             .replace("%u", &n.to_string()),
                     );
+                    panel.apply_pending_select();
                 }
                 Err(e) => {
                     let msg = e.to_string();

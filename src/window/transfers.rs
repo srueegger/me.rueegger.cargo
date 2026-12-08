@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gtk::{glib, prelude::*, subclass::prelude::*};
 use libadwaita as adw;
 
@@ -5,6 +7,10 @@ use gettextrs::gettext;
 
 use cargo_core::transfer::{expand, Direction, Selection, TransferId};
 
+use cargo_core::edit::EditId;
+
+use crate::dialogs::UnsentChoice;
+use crate::edit::{EditRow, EditRowWidget};
 use crate::transfer::item::*;
 use crate::transfer::queue::{queue_header_action, HeaderAction};
 
@@ -36,9 +42,7 @@ impl CargoWindow {
             self,
             move |_| {
                 window.imp().transfer_queue.get().unwrap().clear_completed();
-                if !window.imp().transfer_queue.get().unwrap().has_items() {
-                    window.imp().transfer_revealer.set_reveal_child(false);
-                }
+                window.update_transfer_area();
             }
         ));
 
@@ -152,6 +156,86 @@ impl CargoWindow {
         });
 
         imp.transfer_list_view.set_factory(Some(&factory));
+    }
+
+    /// The "Edited Files" section shows while there are sessions; the
+    /// transfer area hides once neither sessions nor queue rows are left.
+    pub(crate) fn update_transfer_area(&self) {
+        let imp = self.imp();
+        let has_sessions = imp.edit_sessions.get().unwrap().has_sessions();
+        imp.edited_files_box.set_visible(has_sessions);
+        if has_sessions {
+            imp.transfer_revealer.set_reveal_child(true);
+        } else if !imp.transfer_queue.get().unwrap().has_items() {
+            imp.transfer_revealer.set_reveal_child(false);
+        }
+    }
+
+    pub(crate) fn setup_edited_files_ui(&self) {
+        let imp = self.imp();
+        let edits = imp.edit_sessions.get().unwrap();
+        let window_weak = self.downgrade();
+        imp.edited_files_list.bind_model(Some(edits.store()), move |obj| {
+            let obj = obj.downcast_ref::<glib::BoxedAnyObject>().unwrap();
+            let row = obj.borrow::<EditRow>().clone();
+            let widget = EditRowWidget::new(&row);
+            let id = row.info.id;
+            let weak = window_weak.clone();
+            widget.upload.connect_clicked(move |_| {
+                if let Some(window) = weak.upgrade() {
+                    window.imp().edit_sessions.get().unwrap().upload_now(id);
+                }
+            });
+            let weak = window_weak.clone();
+            widget.close.connect_clicked(move |_| {
+                if let Some(window) = weak.upgrade() {
+                    window.on_close_edit(id);
+                }
+            });
+            widget.row.upcast()
+        });
+        edits.connect_changed(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move || window.update_transfer_area()
+        ));
+        // A detached queue stays while the edit sessions still upload or
+        // ask over it; every report of theirs may let it go.
+        let queue = imp.transfer_queue.get().unwrap();
+        let edits_weak = Rc::downgrade(edits);
+        queue.set_keep(move |core| edits_weak.upgrade().is_some_and(|edits| edits.holds_queue(core)));
+        edits.connect_settled(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            move || window.imp().transfer_queue.get().unwrap().forget_unused()
+        ));
+    }
+
+    /// "Close" on an edited file: ask first if its changes are not on the
+    /// server (or still on their way, or saved but not reported yet).
+    /// "Upload" uploads and then ends the session; if the upload fails or
+    /// is refused, the session stays with its changes.
+    fn on_close_edit(&self, id: EditId) {
+        let edits = self.imp().edit_sessions.get().unwrap();
+        if !edits.unsent().iter().any(|info| info.id == id) {
+            edits.close(id);
+            return;
+        }
+        let Some(info) = edits.session(id) else { return };
+        let can_upload = edits.site().as_deref() == Some(info.site_key.as_str());
+        let window_weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            let Some(window) = window_weak.upgrade() else { return };
+            let choice =
+                crate::dialogs::ask_unsent_changes_dialog(&window, std::slice::from_ref(&info.filename), can_upload)
+                    .await;
+            let edits = window.imp().edit_sessions.get().unwrap();
+            match choice {
+                UnsentChoice::Cancel => {}
+                UnsentChoice::Discard => edits.close(id),
+                UnsentChoice::Upload => edits.close_after_upload(id),
+            }
+        });
     }
 
     pub(crate) fn enqueue_items(

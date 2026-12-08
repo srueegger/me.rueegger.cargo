@@ -8,14 +8,18 @@
 
 import SwiftUI
 
-/// The queue below the file lists: header with "Pause All"/"Resume All"
-/// and "Clear", then one row per transfer (`transfer_revealer` in
-/// `data/ui/window.ui`).
+/// The queue below the file lists: "Edited Files" while there are any,
+/// then a header with "Pause All"/"Resume All" and "Clear", then one row
+/// per transfer (`transfer_revealer` in `data/ui/window.ui`).
 struct TransferListView: View {
     let model: TransferQueueModel
+    var edits: EditSessionsModel?
 
     var body: some View {
         VStack(spacing: 0) {
+            if let edits, !edits.sessions.isEmpty {
+                EditedFilesView(model: edits)
+            }
             HStack {
                 Text("Transfers")
                     .font(.headline)
